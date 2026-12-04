@@ -105,6 +105,8 @@ O PFL funciona sempre que o Logic **está processando** o canal:
 - **Na pós (mixando o que foi gravado):** pistas com áudio, **durante a reprodução**.
 - **Transporte parado, sem monitoração:** o Logic não processa o canal, então não há nada para ouvir no PFL.
 
+> **Importante para a pós:** na reprodução, o Logic também deixa de processar um canal que não está recebendo nada. Isso vale para o aux de monitor que estiver **mutado** ou sem nenhum sinal chegando. Nesse caso o Monitor não roda e o PFL fica mudo. Deixe o MON recebendo o programa (por exemplo, o LIVE) e sem mute. Isso também é o que você quer ouvir quando não há PFL.
+
 ## Perguntas frequentes
 
 **Tem atraso no fone?**
@@ -131,9 +133,16 @@ Muito pouco: é só uma cópia do áudio.
 **Como desinstalar?**
 Feche o Logic e apague `/Library/Audio/Plug-Ins/Components/PFL Solo.component`.
 
+## Testado no Logic Pro
+
+Testes feitos em dezembro de 2026, num Mac com Apple Silicon e buffer de 1024:
+
+- **Ao vivo:** duas entradas e um aux com tom de teste em PFL. Ligar e desligar pelo insert funcionou. Com o fader do canal em −∞, o tom chegou ao Monitor a −12 dB, porque o PFL é pré-fader. Os três canais ficaram alinhados entre si, com a mesma diferença de relógio.
+- **Na pós (reprodução de uma pista gravada):** o PFL tocou o canal a −12 dB com o programa mudo. Desligando, voltou o programa. A sincronia ficou exata.
+
 ## Limitações conhecidas
 
-- O canal precisa estar sendo processado pelo Logic. Veja "Ao vivo e na pós".
+- O canal, e também o aux de monitor, precisa estar sendo processado pelo Logic. Veja "Ao vivo e na pós".
 - Ligar e desligar tem um fade curto, de poucos milissegundos, para não estalar.
 - Em hosts que não informam o relógio, a sincronia entre canais fica aproximada. O Logic informa.
 - O instalador não é assinado pela Apple. Por isso o macOS pode pedir a liberação descrita na instalação.

@@ -378,8 +378,7 @@ void MonitorPanel::refresh()
         else if (phase != firstPhase) sameClock = false;
 
         if (diag.length() < 200)
-            diag << t->name << ": " << dt << " [" << mx.slotPathKind (t->slot) << "/" << mx.slotOutcome (t->slot)
-                 << "/" << pfl::registry().slots[t->slot].runCount.load() << "]  ";
+            diag << t->name << ": " << dt << "  ";
     }
 
     String sync;
