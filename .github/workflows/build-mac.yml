@@ -3,6 +3,7 @@ name: Compilar PFL Solo (Mac)
 on:
   push:
     branches: [main]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -32,7 +33,7 @@ jobs:
       - name: Assinar (ad-hoc), instalar e validar com auval
         run: |
           COMPONENT="$(find build-mac -name 'PFL Solo.component' -type d | head -1)"
-          echo "Componente: $COMPONENT"
+          echo "COMPONENT=$COMPONENT" >> "$GITHUB_ENV"
           codesign --force --deep -s - "$COMPONENT"
           codesign --verify --deep --strict --verbose=2 "$COMPONENT"
           lipo -info "$COMPONENT/Contents/MacOS/PFL Solo"
@@ -40,12 +41,37 @@ jobs:
           cp -R "$COMPONENT" ~/Library/Audio/Plug-Ins/Components/
           killall -9 AudioComponentRegistrar || true
           sleep 3
-          auval -a | grep -i Knth || true
           auval -strict -v aufx Kpfl Knth | tee auval.log
           grep -q "AU VALIDATION SUCCEEDED" auval.log
           mkdir -p dist
           ditto -c -k --keepParent "$COMPONENT" "dist/PFL-Solo-component.zip"
           cp auval.log dist/
+
+      - name: Gerar o instalador (.pkg)
+        run: |
+          VERSION="$(sed -nE 's/^project \(PFLSolo VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          rm -rf pkgroot build-pkg && mkdir -p "pkgroot/Library/Audio/Plug-Ins/Components" build-pkg
+          ditto "$COMPONENT" "pkgroot/Library/Audio/Plug-Ins/Components/PFL Solo.component"
+          # Não deixar o instalador "mudar de lugar" o plugin se achar outra cópia.
+          pkgbuild --analyze --root pkgroot build-pkg/components.plist
+          plutil -replace 0.BundleIsRelocatable -bool NO build-pkg/components.plist
+          pkgbuild --root pkgroot --component-plist build-pkg/components.plist \
+                   --identifier com.keneth.pflsolo.component --version "$VERSION" \
+                   --scripts installer/scripts --install-location / \
+                   build-pkg/PFLSolo-component.pkg
+          sed "s/__VERSION__/$VERSION/" installer/distribution.xml > build-pkg/distribution.xml
+          productbuild --distribution build-pkg/distribution.xml --resources installer/resources \
+                       --package-path build-pkg "dist/PFL-Solo-$VERSION.pkg"
+          pkgutil --check-signature "dist/PFL-Solo-$VERSION.pkg" || true
+          pkgutil --payload-files "dist/PFL-Solo-$VERSION.pkg" | head -20
+          # Teste: instala o .pkg neste Mac e valida de novo.
+          sudo installer -pkg "dist/PFL-Solo-$VERSION.pkg" -target /
+          ls -la "/Library/Audio/Plug-Ins/Components/PFL Solo.component/Contents/MacOS/"
+          if [ -d ~/Library/Audio/Plug-Ins/Components/"PFL Solo.component" ]; then echo "cópia do usuário ainda existe (no CI o usuário do console pode ser outro)"; else echo "cópia do usuário removida"; fi
+          killall -9 AudioComponentRegistrar || true
+          sleep 3
+          auval -v aufx Kpfl Knth | grep "AU VALIDATION"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -63,3 +89,13 @@ jobs:
           git add .
           git commit -qm "Build de ${GITHUB_SHA}"
           git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" build
+
+      - name: Publicar Release (só em tags v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "dist/PFL-Solo-$VERSION.pkg" \
+             --repo "${{ github.repository }}" \
+             --title "PFL Solo $VERSION" \
+             --notes-file installer/release-notes.md

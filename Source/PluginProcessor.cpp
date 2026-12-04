@@ -171,6 +171,7 @@ void PflAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     // (com o transporte parado ele pode ficar congelado).
     int64_t clockNs = 0;
     int clockKind = 0;
+    bool sampleClockValid = false, sampleClockContinuous = false;
 
     if (hostNs != 0)
     {
@@ -180,11 +181,13 @@ void PflAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
     else if ((pflhost::renderTimeFlags & 1u) != 0)   // kAudioTimeStampSampleTimeValid
     {
         const double st = pflhost::renderSampleTime;
-        const bool continuous = lastRenderN > 0 && std::abs (st - (lastRenderSampleTime + lastRenderN)) < 2.0;
+        const bool frozen = lastRenderN > 0 && std::abs (st - lastRenderSampleTime) < 0.5;
+        sampleClockValid = ! frozen;   // congelado (transporte parado, em alguns hosts): não serve
+        sampleClockContinuous = lastRenderN > 0 && std::abs (st - (lastRenderSampleTime + lastRenderN)) < 2.0;
         lastRenderSampleTime = st;
         lastRenderN = n;
 
-        if (continuous)
+        if (sampleClockContinuous)
         {
             clockNs = (int64_t) std::llround (st * 1.0e9 / (sr > 0 ? sr : 48000.0));
             clockKind = 2;
@@ -198,10 +201,24 @@ void PflAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         // O áudio do canal passa intacto; só é copiado para o Monitor.
         // Se o Logic ficou um tempo sem chamar este plugin (estava desligado),
         // começa um trecho novo: o que estava no buffer antes não é tocado.
+        // Com o relógio de amostras do Logic: começa trecho novo quando ele salta
+        // (plugin religado, locate, volta do ciclo). Sem ele, pelo tempo parado.
+        // Na reprodução o Logic processa em rajadas, então o relógio do sistema
+        // sozinho não serve para isso.
         const int64_t blockNs = (int64_t) (1.0e9 * n / (sr > 0 ? sr : 48000.0));
-        const int64_t gap = (hostNs != 0 && lastProcessHostNs != 0) ? hostNs - lastProcessHostNs
-                                                                     : now - lastProcessWallNs;
-        const bool newRun = lastProcessWallNs == 0 || gap > 3 * blockNs + 2'000'000 || gap < 0;
+        bool newRun;
+
+        if (sampleClockValid)
+        {
+            newRun = ! sampleClockContinuous;
+        }
+        else
+        {
+            const int64_t gap = (hostNs != 0 && lastProcessHostNs != 0) ? hostNs - lastProcessHostNs
+                                                                         : now - lastProcessWallNs;
+            newRun = lastProcessWallNs == 0 || gap > 3 * blockNs + 2'000'000 || gap < 0;
+        }
+
         lastProcessWallNs = now;
         lastProcessHostNs = hostNs;
 

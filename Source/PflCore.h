@@ -26,7 +26,8 @@ namespace pfl
 {
 
 constexpr int kMaxSlots   = 128;
-constexpr int kRingFrames = 16384;              // ~340 ms a 48 kHz (potência de 2)
+constexpr int kRingFrames = 65536;              // ~1,4 s a 48 kHz (potência de 2): folga para o
+                                                // processamento adiantado da reprodução
 constexpr int kRingMask   = kRingFrames - 1;
 constexpr int kMaxNameLen = 48;
 constexpr int kMaxChunk   = 4096;               // maior bloco processado de uma vez no Monitor
@@ -129,7 +130,7 @@ inline Registry& registry() noexcept
 inline bool isSlotLive (const Slot& s, int64_t nowWallNs) noexcept
 {
     const int64_t last = s.lastWallNs.load (std::memory_order_relaxed);
-    return s.claimed.load (std::memory_order_relaxed) == 1 && last != 0 && nowWallNs - last < 80'000'000;
+    return s.claimed.load (std::memory_order_relaxed) == 1 && last != 0 && nowWallNs - last < 400'000'000;
 }
 
 //==============================================================================
@@ -266,6 +267,8 @@ private:
         int64_t  lastRun     = -1;
         int64_t  baseDt      = INT64_MIN;   // menor diferença de relógio vista (canal -> Monitor)
         int      disagree    = 0;           // blocos em que o relógio diz "parado" e o sistema diz "ativo"
+        int      waitClock   = 0;           // blocos esperando o relógio do canal ficar confiável
+        bool     lastExact   = false;       // a última leitura foi pelo relógio do Logic
         bool     synced      = false;
         float    gain        = 0.0f;
     };
@@ -324,9 +327,12 @@ private:
                 continue;   // nunca foi ligado
 
             // 1) O canal está ligado (sendo processado pelo Logic)?
+            //    Ao vivo o Logic processa tudo bloco a bloco; na reprodução (pós)
+            //    processa adiantado e em rajadas, e a posição pode saltar (locate,
+            //    ciclo). Por isso o relógio do Logic manda, e o do sistema só
+            //    confirma de longe.
             bool    live       = false;
             bool    haveTarget = false;
-            bool    exact      = false;
             int64_t target     = 0;
             Stamp   sp;
 
@@ -335,50 +341,74 @@ private:
                 const int    tapBlock   = std::max (1, s.lastBlock.load (std::memory_order_relaxed));
                 const double tapBlockNs = (double) tapBlock * 1.0e9 / sp.sr;
 
-                // Pelo relógio do sistema: o canal foi processado há pouco?
                 const int64_t wdt = wallNs - sp.wallNs;
-                const bool wallFresh = wdt > -50'000'000 && (double) wdt <= 3.0 * tapBlockNs + nNs + 3.0e6;
+                const bool wallFresh  = wdt > -50'000'000 && (double) wdt <= 3.0 * tapBlockNs + nNs + 3.0e6;
+                const bool wallRecent = wdt > -500'000'000 && wdt <= 500'000'000;
 
                 if (clockKind != 0 && sp.kind == clockKind && sp.timeNs != 0)
                 {
                     // Relógio do Logic (exato). A diferença entre o relógio do
                     // Monitor e o do canal pode ter um deslocamento fixo; o que
                     // importa é que ela não cresça: crescendo, o canal parou.
-                    const int64_t dt = clockNs - sp.timeNs;
+                    const int64_t dt  = clockNs - sp.timeNs;
                     const int64_t dtS = (int64_t) std::llround ((double) dt * 1.0e-9 * sp.sr);
-                    const int64_t run = s.runStart.load (std::memory_order_relaxed);
+                    st.waitClock = 0;
 
-                    if (run != st.lastRun) { st.lastRun = run; st.baseDt = INT64_MIN; st.disagree = 0; }
-                    if (st.baseDt == INT64_MIN || dtS < st.baseDt) st.baseDt = dtS;
-
-                    const bool clockLive = dtS <= st.baseDt + tapBlock + n / 2;
-                    live = wallFresh && clockLive;
-
-                    if (wallFresh && ! clockLive)
+                    if (std::llabs (dtS) > (int64_t) sp.sr)
                     {
-                        // O sistema diz que o canal está sendo processado, mas o
-                        // relógio discorda há muito tempo: refaz a referência.
-                        if (++st.disagree > 20) { st.baseDt = dtS; st.disagree = 0; live = true; }
+                        // Carimbo de antes de um salto de posição: este bloco fica de fora.
+                        live = false;
                     }
                     else
                     {
-                        st.disagree = 0;
-                    }
+                        const int64_t run = s.runStart.load (std::memory_order_relaxed);
 
-                    // Posição-alvo: todos os canais ficam alinhados entre si pelo
-                    // relógio do Logic, não importa em que ordem foram processados.
-                    // clockLag compensa canais cujo relógio vem atrasado em relação
-                    // ao do Monitor (igual para todos, então não desalinha).
-                    target = sp.pos + dtS - D - clockLag;
-                    haveTarget = exact = true;
-                    if (live) newLag = std::max<int64_t> (newLag, st.baseDt);
+                        if (run != st.lastRun) { st.lastRun = run; st.baseDt = INT64_MIN; st.disagree = 0; }
+                        if (st.baseDt == INT64_MIN || dtS < st.baseDt) st.baseDt = dtS;
 
-                    if (live)
-                    {
-                        ++exactN;
-                        diagDt[i].store ((int) std::clamp<int64_t> (dtS, -1000000, 1000000), std::memory_order_relaxed);
-                        diagBlock[i].store (tapBlock, std::memory_order_relaxed);
+                        const bool clockLive = dtS <= st.baseDt + tapBlock + n / 2;
+                        live = wallRecent && clockLive;
+
+                        if (wallFresh && ! clockLive)
+                        {
+                            // O sistema diz que o canal está sendo processado agora, mas
+                            // o relógio discorda há muito tempo: refaz a referência.
+                            if (++st.disagree > 20) { st.baseDt = dtS; st.disagree = 0; live = true; }
+                        }
+                        else
+                        {
+                            st.disagree = 0;
+                        }
+
+                        // Posição-alvo: todos os canais ficam alinhados entre si pelo
+                        // relógio do Logic, não importa em que ordem foram processados.
+                        // clockLag compensa canais cujo relógio vem atrasado em relação
+                        // ao do Monitor (igual para todos, então não desalinha).
+                        target = sp.pos + dtS - D - clockLag;
+                        haveTarget = true;
+                        st.lastExact = true;
+
+                        if (live)
+                        {
+                            ++exactN;
+                            newLag = std::max<int64_t> (newLag, st.baseDt);
+                            diagDt[i].store ((int) std::clamp<int64_t> (dtS, -1000000, 1000000), std::memory_order_relaxed);
+                            diagBlock[i].store (tapBlock, std::memory_order_relaxed);
+                        }
                     }
+                }
+                else if (clockKind == 0 && st.lastExact && st.synced)
+                {
+                    // O relógio do Monitor falhou só neste bloco (salto de posição):
+                    // segue lendo em sequência, sem realinhar.
+                    live = wallRecent;
+                }
+                else if (clockKind != 0 && sp.kind == 0 && ! st.synced && st.waitClock < 4)
+                {
+                    // O canal acabou de ser ligado e o relógio dele ainda não é
+                    // confiável: espera uns blocos antes de entrar.
+                    ++st.waitClock;
+                    live = false;
                 }
                 else
                 {
@@ -387,6 +417,7 @@ private:
                     live = wallFresh;
                     target = sp.pos + (int64_t) std::llround ((double) wdt / tapBlockNs) * tapBlock - D;
                     haveTarget = true;
+                    st.lastExact = false;
                 }
             }
 
@@ -408,12 +439,16 @@ private:
                 }
                 else
                 {
-                    // Corrige se saiu do alinhamento. Com o relógio do host, meio
-                    // bloco de tolerância; sem ele, só se escapar bastante.
-                    const int64_t tol = exact ? std::max (8, n / 2) : (int64_t) (1.5 * maxB);
+                    // Corrige se saiu do alinhamento (com o relógio do Logic, meio
+                    // bloco de tolerância; sem ele, só se escapar bastante).
+                    const int64_t tol = st.lastExact ? std::max (8, n / 2) : (int64_t) (1.5 * maxB);
                     if (std::llabs (st.readPos - target) > tol)
                         st.readPos = target;
                 }
+            }
+            else if (! st.synced)
+            {
+                continue;   // ainda não há como posicionar a leitura
             }
 
             // 3) Mistura, com fade. Desligando: fade rápido dentro do que ainda há no buffer.
