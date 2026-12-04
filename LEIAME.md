@@ -12,16 +12,17 @@ O LIVE (programa da transmissão) nunca é afetado.
 
 ## Instalar
 
-Precisa das Command Line Tools da Apple (`xcode-select --install`) e do CMake.
+O plugin é compilado no GitHub (repositório privado `pfl-solo`, Actions em um Mac
+do GitHub, validado com `auval`). O resultado fica no branch `build`
+(`PFL-Solo-component.zip`) e vai para `~/Library/Audio/Plug-Ins/Components`.
 
-```
-cd pfl-solo
-bash build_mac.sh
-```
+Ao atualizar uma versão: feche o Logic antes e troque os arquivos por arquivos
+**novos** (não sobrescreva o binário no lugar: o macOS guarda a assinatura do
+arquivo antigo e o Logic abre o plugin vazio). Mude a versão no `CMakeLists.txt`
+para o Logic reavaliar.
 
-O script baixa o JUCE 8.0.4 (se não tiver), compila, instala em
-`~/Library/Audio/Plug-Ins/Components` e valida com o `auval`. No Logic, o plugin
-aparece em **Audio Units > Keneth > PFL Solo**.
+Para compilar no próprio Mac (precisa das Command Line Tools e do CMake):
+`bash build_mac.sh`.
 
 ## Usar
 
@@ -39,10 +40,14 @@ aparece em **Audio Units > Keneth > PFL Solo**.
 
 ## Detalhes
 
-- **Atraso do PFL**: cerca de 2 blocos de áudio (com buffer de 128: 5,3 ms).
-  Só no fone; o programa não é atrasado.
-- **Alinhamento**: os canais em PFL saem alinhados entre si usando o relógio do
-  Logic. A janela do Monitor mostra "sincronia: relógio do Logic (alinhada)".
+- **Atraso do PFL**: um bloco de áudio + folga (buffer de 1024: 26,7 ms;
+  de 128: 5,3 ms). Só no fone; o programa não é atrasado.
+- **Alinhamento**: os canais em PFL saem alinhados entre si pelo relógio de
+  amostras do Logic (o Logic não informa host time; um pequeno patch no wrapper
+  AU do JUCE, em `ci/patch_juce.py`, passa o carimbo de tempo para o plugin).
+  A janela do Monitor mostra "sincronia: exata (relógio do Logic, amostras)" e,
+  embaixo, a diferença de relógio de cada canal (canais alinhados têm o mesmo
+  número; no teste, -96 em todos).
 - **AFL** (pós-fader) não é possível: plugin não enxerga o fader do Logic.
 - Ligar/desligar tem fade de 5 ms (sem clique) e, ao religar, nada do áudio de
   antes é tocado.
@@ -56,3 +61,12 @@ aparece em **Audio Units > Keneth > PFL Solo**.
 - `Source/PluginProcessor.*`, `Source/PluginEditor.*`: plugin e interface.
 - `tests/`: testes do núcleo e do plugin inteiro (rodados no Linux).
 - `build_mac.sh`: compila, instala e valida no Mac.
+
+## Testado no Logic (03/12/2026)
+
+- Insert ligado = canal entra no PFL; desligado = sai (o Logic para de chamar o
+  plugin em bypass).
+- Tom de teste num aux com o fader em -∞: o Monitor tocou o tom a -12 dB com o
+  PFL Solo ligado e parou ao desligar (PFL é pré-fader).
+- Duas entradas e um aux em PFL: mesma diferença de relógio (-96), ou seja,
+  alinhados na amostra.
