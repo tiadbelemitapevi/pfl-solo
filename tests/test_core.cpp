@@ -29,7 +29,8 @@ struct Tap
 static int lastD = 256;
 
 static std::vector<float> run (int numCycles, int n, bool useHostTime, std::vector<Tap>& taps,
-                               unsigned seed, int monitorBlockMultiple = 1, float program = 0.01f)
+                               unsigned seed, int monitorBlockMultiple = 1, float program = 0.01f,
+                               int64_t tapClockOffset = 0)
 {
     const double sr = 48000.0;
     auto& reg = registry();
@@ -70,7 +71,8 @@ static std::vector<float> run (int numCycles, int n, bool useHostTime, std::vect
                 // Relógio do sistema: início do ciclo + atraso aleatório (até 60% do ciclo).
                 const int64_t wall = base + (int64_t) std::llround ((double) g0 * 1.0e9 / sr)
                                    + (int64_t) (jitter (rng) * 0.6 * n * 1.0e9 / sr);
-                writeTapBlock (reg.slots[t.slot], ptrs, t.channels, n, hostNs, useHostTime ? 1 : 0, sr, newRun, wall);
+                const int64_t tapClock = hostNs - (int64_t) std::llround ((double) tapClockOffset * 1.0e9 / sr);
+                writeTapBlock (reg.slots[t.slot], ptrs, t.channels, n, tapClock, useHostTime ? 1 : 0, sr, newRun, wall);
                 reg.noteBlockSize (n);
             }
             else
@@ -243,6 +245,26 @@ int main()
         for (float a : amp) CHECK (std::abs (a - 3.0f) < 1e-4f, "bloco misto: amplitude %f", a);
         std::printf ("Teste 6 (Monitor com bloco 256, canais 128): ok se nada falhou acima\n");
     }
+
+    // 7) Relógio dos canais com deslocamento fixo em relação ao do Monitor
+    //    (o Logic pode carimbar entradas e saída com tempos diferentes).
+    for (int64_t offset : { 300, -77, 1000 })
+    {
+        resetRegistry();
+        std::vector<Tap> taps (3);
+        taps[2].on = [] (int c) { return c >= 300 && c < 700; };
+        auto out = run (1200, n, true, taps, 11, 1, 0.01f, offset);
+
+        std::vector<int64_t> pos; std::vector<float> amp;
+        peaksIn (out, 350 * n, 690 * n, pos, amp);
+        CHECK (! pos.empty(), "deslocamento %lld: nenhum impulso", (long long) offset);
+        for (float a : amp) CHECK (std::abs (a - 3.0f) < 1e-4f, "deslocamento %lld: amplitude %f (esperado 3)", (long long) offset, a);
+
+        pos.clear(); amp.clear();
+        peaksIn (out, 720 * n, 1200 * n, pos, amp);
+        for (float a : amp) CHECK (std::abs (a - 2.0f) < 1e-4f, "deslocamento %lld: depois de desligar amplitude %f (esperado 2)", (long long) offset, a);
+    }
+    std::printf ("Teste 7 (relógio dos canais deslocado do Monitor): ok se nada falhou acima\n");
 
     std::printf ("\n%s (%d falhas)\n", failures == 0 ? "TUDO OK" : "HOUVE FALHAS", failures);
     return failures == 0 ? 0 : 1;

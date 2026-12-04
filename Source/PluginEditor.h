@@ -82,7 +82,7 @@ private:
 
     PflAudioProcessor& proc;
 
-    juce::Label statusLabel, infoLabel, hintLabel, pflLevelLabel, programLabel;
+    juce::Label statusLabel, infoLabel, hintLabel, diagLabel, pflLevelLabel, programLabel;
     juce::ToggleButton sortButton { "Ordem A-Z" };
     juce::Slider pflLevelSlider, programSlider;
 

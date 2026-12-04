@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include <climits>
 
 using namespace juce;
 
@@ -176,6 +177,9 @@ MonitorPanel::MonitorPanel (PflAudioProcessor& p) : proc (p)
     pflui::styleLabel (infoLabel, 12.0f, pflui::dimText);
     addAndMakeVisible (infoLabel);
 
+    pflui::styleLabel (diagLabel, 11.0f, pflui::dimText.withAlpha (0.7f));
+    addAndMakeVisible (diagLabel);
+
     pflui::styleLabel (hintLabel, 12.0f, pflui::dimText);
     hintLabel.setText (pflui::u ("Para ouvir um canal, ligue o PFL Solo no insert dele; desligue para sair do PFL. Aqui é só para conferir."), dontSendNotification);
     addAndMakeVisible (hintLabel);
@@ -246,6 +250,7 @@ void MonitorPanel::resized()
     r.removeFromTop (6);
     hintLabel.setBounds (r.removeFromTop (18));
     infoLabel.setBounds (r.removeFromTop (18));
+    diagLabel.setBounds (r.removeFromTop (16));
     r.removeFromTop (6);
 
     viewport.setBounds (r);
@@ -354,14 +359,40 @@ void MonitorPanel::refresh()
     const auto& mx = proc.getMixer();
     const double ms = 1000.0 * mx.delayFrames() / (sr > 0 ? sr : 48000.0);
 
+    // Diagnóstico: diferença de relógio (canal -> Monitor) de cada canal em PFL.
+    // Canais alinhados entre si têm a mesma diferença (a menos de blocos inteiros).
+    String diag;
+    bool sameClock = true;
+    int firstPhase = INT_MIN;
+
+    for (auto* t : tiles)
+    {
+        if (! t->isOn())
+            continue;
+
+        const int dt = mx.slotDt (t->slot);
+        const int blk = jmax (1, mx.slotBlock (t->slot));
+        const int phase = ((dt % blk) + blk) % blk;
+
+        if (firstPhase == INT_MIN) firstPhase = phase;
+        else if (phase != firstPhase) sameClock = false;
+
+        if (diag.length() < 160)
+            diag << t->name << ": " << dt << "  ";
+    }
+
     String sync;
     if (mx.clockKindUsed() == 0)
         sync = pflui::u ("aproximada (sem relógio do Logic)");
-    else if (mx.numMisaligned() > 0)
-        sync = pflui::u ("ATENÇÃO: ") + String (mx.numMisaligned()) + " canal(is) fora do tempo";
+    else if (! sameClock)
+        sync = pflui::u ("ATENÇÃO: canais com relógios diferentes");
     else
         sync = pflui::u ("exata (relógio do Logic")
              + (mx.clockKindUsed() == 1 ? pflui::u (", host)") : pflui::u (", amostras)"));
+
+    diagLabel.setText (pflui::u ("bloco do Monitor: ") + String (mx.monitorBlock())
+                       + (diag.isNotEmpty() ? pflui::u ("  |  diferença de relógio: ") + diag : String()),
+                       dontSendNotification);
 
     String info;
     info << tiles.size() << (tiles.size() == 1 ? " canal" : " canais")

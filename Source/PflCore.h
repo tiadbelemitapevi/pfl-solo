@@ -16,6 +16,7 @@
 #pragma once
 
 #include <algorithm>
+#include <climits>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -222,6 +223,7 @@ public:
         for (auto& r : readers)
             r = {};
         programGain = 1.0f;
+        clockLag = 0;
     }
 
     // io: 1 ou 2 canais, processados no lugar.
@@ -251,20 +253,28 @@ public:
     int numMisaligned() const noexcept{ return misalignedCount.load (std::memory_order_relaxed); }
     int delayFrames() const noexcept  { return currentDelay.load (std::memory_order_relaxed); }
     int clockKindUsed() const noexcept{ return lastClockKind.load (std::memory_order_relaxed); }
+    int monitorBlock() const noexcept { return lastMonitorBlock.load (std::memory_order_relaxed); }
+    int slotDt (int i) const noexcept { return diagDt[i].load (std::memory_order_relaxed); }
+    int slotBlock (int i) const noexcept { return diagBlock[i].load (std::memory_order_relaxed); }
 
 private:
     struct Reader
     {
-        uint32_t serial     = 0;
-        int64_t  readPos    = 0;
-        int64_t  lastWrite  = -1;
-        bool     synced     = false;
-        float    gain       = 0.0f;
+        uint32_t serial      = 0;
+        int64_t  readPos     = 0;
+        int64_t  lastWrite   = -1;
+        int64_t  lastRun     = -1;
+        int64_t  baseDt      = INT64_MIN;   // menor diferença de relógio vista (canal -> Monitor)
+        int      disagree    = 0;           // blocos em que o relógio diz "parado" e o sistema diz "ativo"
+        bool     synced      = false;
+        float    gain        = 0.0f;
     };
 
+    // Atraso do PFL: um bloco (o canal pode ser processado depois do Monitor no
+    // mesmo ciclo) + uma folga, que também serve para o fade ao desligar.
     static int delayFor (int maxBlock) noexcept
     {
-        return std::clamp (2 * maxBlock, 256, kRingFrames / 4);
+        return std::clamp (maxBlock + std::max (128, maxBlock / 4), 256, kRingFrames / 4);
     }
 
     void processChunk (float* const* io, int numCh, int n, int64_t clockNs, int clockKind, int64_t wallNs,
@@ -289,6 +299,7 @@ private:
         std::fill (accL, accL + n, 0.0f);
         std::fill (accR, accR + n, 0.0f);
         int audible = 0, exactN = 0, misalignedN = 0;
+        int64_t newLag = 0;
 
         for (int i = 0; i < kMaxSlots; ++i)
         {
@@ -330,23 +341,43 @@ private:
 
                 if (clockKind != 0 && sp.kind == clockKind && sp.timeNs != 0)
                 {
-                    // Relógio do Logic (exato). Ligado: o canal processou este
-                    // ciclo ou o anterior (e o relógio do sistema confirma).
+                    // Relógio do Logic (exato). A diferença entre o relógio do
+                    // Monitor e o do canal pode ter um deslocamento fixo; o que
+                    // importa é que ela não cresça: crescendo, o canal parou.
                     const int64_t dt = clockNs - sp.timeNs;
-                    live = wallFresh && dt > -100'000'000 && (double) dt <= tapBlockNs + 0.5 * nNs;
+                    const int64_t dtS = (int64_t) std::llround ((double) dt * 1.0e-9 * sp.sr);
+                    const int64_t run = s.runStart.load (std::memory_order_relaxed);
 
-                    // Posição-alvo: todos os canais ficam alinhados entre si, não
-                    // importa em que ordem o Logic processou cada um.
-                    const int64_t dtSamples = (int64_t) std::llround ((double) dt * 1.0e-9 * sp.sr);
-                    target = sp.pos + dtSamples - D;
+                    if (run != st.lastRun) { st.lastRun = run; st.baseDt = INT64_MIN; st.disagree = 0; }
+                    if (st.baseDt == INT64_MIN || dtS < st.baseDt) st.baseDt = dtS;
+
+                    const bool clockLive = dtS <= st.baseDt + tapBlock + n / 2;
+                    live = wallFresh && clockLive;
+
+                    if (wallFresh && ! clockLive)
+                    {
+                        // O sistema diz que o canal está sendo processado, mas o
+                        // relógio discorda há muito tempo: refaz a referência.
+                        if (++st.disagree > 20) { st.baseDt = dtS; st.disagree = 0; live = true; }
+                    }
+                    else
+                    {
+                        st.disagree = 0;
+                    }
+
+                    // Posição-alvo: todos os canais ficam alinhados entre si pelo
+                    // relógio do Logic, não importa em que ordem foram processados.
+                    // clockLag compensa canais cujo relógio vem atrasado em relação
+                    // ao do Monitor (igual para todos, então não desalinha).
+                    target = sp.pos + dtS - D - clockLag;
                     haveTarget = exact = true;
+                    if (live) newLag = std::max<int64_t> (newLag, st.baseDt);
 
                     if (live)
                     {
                         ++exactN;
-                        const int64_t rem = ((dtSamples % tapBlock) + tapBlock) % tapBlock;
-                        if (std::min (rem, tapBlock - rem) > 2)
-                            ++misalignedN;
+                        diagDt[i].store ((int) std::clamp<int64_t> (dtS, -1000000, 1000000), std::memory_order_relaxed);
+                        diagBlock[i].store (tapBlock, std::memory_order_relaxed);
                     }
                 }
                 else
@@ -389,7 +420,10 @@ private:
             const int64_t runStart = s.runStart.load (std::memory_order_relaxed);
             const int64_t avail    = w - st.readPos;
 
-            if (st.readPos < 0 || avail < n || avail > kRingFrames - 2 * maxB)
+            // Desligando: toca o que ainda houver no buffer, com fade até zero.
+            const int count = live ? n : (int) std::clamp<int64_t> (avail, 0, n);
+
+            if (st.readPos < 0 || avail > kRingFrames - 2 * maxB || (live && avail < n) || count <= 0)
             {
                 if (! live) { st.gain = 0.0f; st.synced = false; }
                 st.readPos += n;
@@ -397,10 +431,10 @@ private:
             }
 
             const float targetGain = live ? 1.0f : 0.0f;
-            const float step = live ? rampStep : std::max (rampStep, st.gain / (float) n);
+            const float step = live ? rampStep : std::max (rampStep, st.gain / (float) count);
             float g = st.gain;
 
-            for (int k = 0; k < n; ++k)
+            for (int k = 0; k < count; ++k)
             {
                 const int64_t pos = st.readPos + k;
                 if (pos < runStart)
@@ -414,20 +448,22 @@ private:
                 accR[k] += s.ring[1][idx] * g;
             }
 
-            st.gain = g;
+            st.gain = live ? g : (count < n ? 0.0f : g);
             st.readPos += n;
 
             if (live)
                 ++audible;
-            else if (g <= 0.0f)
+            else if (st.gain <= 0.0f)
                 st.synced = false;
         }
 
+        clockLag = std::clamp<int64_t> (newLag, 0, kRingFrames / 4);
         audibleCount.store (audible, std::memory_order_relaxed);
         exactCount.store (exactN, std::memory_order_relaxed);
         misalignedCount.store (misalignedN, std::memory_order_relaxed);
-        currentDelay.store (D, std::memory_order_relaxed);
+        currentDelay.store (D + (int) clockLag, std::memory_order_relaxed);
         lastClockKind.store (clockKind, std::memory_order_relaxed);
+        lastMonitorBlock.store (n, std::memory_order_relaxed);
 
         const float progTarget = audible > 0 ? programGainDuringPfl : 1.0f;
         const float progStep   = 1.0f / (float) (0.020 * sampleRate); // 20 ms
@@ -460,8 +496,11 @@ private:
 
     double sampleRate  = 48000.0;
     float  programGain = 1.0f;
+    int64_t clockLag   = 0;
     std::atomic<int> audibleCount { 0 }, exactCount { 0 }, misalignedCount { 0 };
-    std::atomic<int> currentDelay { 256 }, lastClockKind { 0 };
+    std::atomic<int> currentDelay { 256 }, lastClockKind { 0 }, lastMonitorBlock { 0 };
+    std::atomic<int> diagDt[kMaxSlots] {};
+    std::atomic<int> diagBlock[kMaxSlots] {};
     Reader readers[kMaxSlots];
     float  accL[kMaxChunk] {};
     float  accR[kMaxChunk] {};
