@@ -122,6 +122,13 @@ Você não precisa dela no dia a dia, mas ela ajuda a conferir:
 - **Diferença de relógio:** canais alinhados entre si mostram o mesmo número.
 - **Avisos de montagem (em laranja):** aparecem se o aux de monitor não está sendo processado pelo Logic ou se não está chegando nada nele. Nos dois casos, confira os passos 1 e 2.
 
+## Usando junto com a Compensação Automática
+
+Os dois plugins foram feitos para o mesmo template e não atrapalham um ao outro:
+
+- **No mesmo canal:** [Compensação Automática](https://github.com/tiadbelemitapevi/compensacao-automatica) no **1º insert**, PFL Solo no **último**. O PFL ouve o canal já com os plugins e o alinhamento.
+- **Antes de medir a latência, desligue os PFL.** A medição solta um ruído de teste em cada canal; um canal em PFL leva esse ruído para o fone.
+
 ## Ao vivo e na pós
 
 O PFL funciona sempre que o Logic **está processando** o canal:
