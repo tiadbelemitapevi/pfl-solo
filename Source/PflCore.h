@@ -42,6 +42,7 @@ struct Slot
     std::atomic<int>      lastBlock   { 128 };  // tamanho do último bloco escrito
     std::atomic<int64_t>  lastWallNs  { 0 };    // relógio do sistema no último bloco (para a tela)
     std::atomic<float>    level       { 0.0f }; // pico com decaimento (para o medidor)
+    std::atomic<int>      runCount    { 0 };    // quantos trechos novos (diagnóstico)
 
     // Carimbo do último bloco escrito, protegido por seqlock.
     std::atomic<uint32_t> stampSeq    { 0 };
@@ -159,7 +160,10 @@ inline void writeTapBlock (Slot& s, const float* const* ch, int numCh, int n,
     }
 
     if (newRun)
+    {
         s.runStart.store (w, std::memory_order_relaxed);
+        s.runCount.fetch_add (1, std::memory_order_relaxed);
+    }
 
     s.lastBlock.store (n, std::memory_order_relaxed);
 
@@ -257,6 +261,10 @@ public:
     int monitorBlock() const noexcept { return lastMonitorBlock.load (std::memory_order_relaxed); }
     int slotDt (int i) const noexcept { return diagDt[i].load (std::memory_order_relaxed); }
     int slotBlock (int i) const noexcept { return diagBlock[i].load (std::memory_order_relaxed); }
+    // 0 = tocou, 1 = desligado, 2 = sem dados, 3 = antes do início do trecho, 4 = esperando relógio,
+    // 5 = salto de posição, 6 = sem posição
+    int slotOutcome (int i) const noexcept { return diagOutcome[i].load (std::memory_order_relaxed); }
+    int slotPathKind (int i) const noexcept { return diagPath[i].load (std::memory_order_relaxed); }
 
 private:
     struct Reader
@@ -358,6 +366,7 @@ private:
                     {
                         // Carimbo de antes de um salto de posição: este bloco fica de fora.
                         live = false;
+                        diagOutcome[i].store (5, std::memory_order_relaxed);
                     }
                     else
                     {
@@ -387,6 +396,7 @@ private:
                         target = sp.pos + dtS - D - clockLag;
                         haveTarget = true;
                         st.lastExact = true;
+                        diagPath[i].store (2, std::memory_order_relaxed);
 
                         if (live)
                         {
@@ -409,6 +419,7 @@ private:
                     // confiável: espera uns blocos antes de entrar.
                     ++st.waitClock;
                     live = false;
+                    diagOutcome[i].store (4, std::memory_order_relaxed);
                 }
                 else
                 {
@@ -418,6 +429,7 @@ private:
                     target = sp.pos + (int64_t) std::llround ((double) wdt / tapBlockNs) * tapBlock - D;
                     haveTarget = true;
                     st.lastExact = false;
+                    diagPath[i].store (1, std::memory_order_relaxed);
                 }
             }
 
@@ -426,6 +438,7 @@ private:
             if (! live && st.gain <= 0.0f)
             {
                 st.synced = false;
+                if (diagOutcome[i].load (std::memory_order_relaxed) < 4) diagOutcome[i].store (1, std::memory_order_relaxed);
                 continue;
             }
 
@@ -448,6 +461,7 @@ private:
             }
             else if (! st.synced)
             {
+                diagOutcome[i].store (6, std::memory_order_relaxed);
                 continue;   // ainda não há como posicionar a leitura
             }
 
@@ -460,6 +474,7 @@ private:
 
             if (st.readPos < 0 || avail > kRingFrames - 2 * maxB || (live && avail < n) || count <= 0)
             {
+                diagOutcome[i].store (2, std::memory_order_relaxed);
                 if (! live) { st.gain = 0.0f; st.synced = false; }
                 st.readPos += n;
                 continue;
@@ -483,6 +498,7 @@ private:
                 accR[k] += s.ring[1][idx] * g;
             }
 
+            diagOutcome[i].store (st.readPos + count <= runStart ? 3 : 0, std::memory_order_relaxed);
             st.gain = live ? g : (count < n ? 0.0f : g);
             st.readPos += n;
 
@@ -536,6 +552,8 @@ private:
     std::atomic<int> currentDelay { 256 }, lastClockKind { 0 }, lastMonitorBlock { 0 };
     std::atomic<int> diagDt[kMaxSlots] {};
     std::atomic<int> diagBlock[kMaxSlots] {};
+    std::atomic<int> diagOutcome[kMaxSlots] {};
+    std::atomic<int> diagPath[kMaxSlots] {};
     Reader readers[kMaxSlots];
     float  accL[kMaxChunk] {};
     float  accR[kMaxChunk] {};
