@@ -2,7 +2,11 @@ name: Compilar PFL Solo (Mac)
 
 on:
   push:
+    branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -45,3 +49,15 @@ jobs:
         with:
           name: pfl-solo-mac
           path: dist/
+
+      # Também publica o resultado no branch "build" (para baixar via git).
+      - name: Publicar no branch build
+        run: |
+          mkdir -p /tmp/out && cp dist/* /tmp/out/
+          cd /tmp/out
+          git init -q -b build
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add .
+          git commit -qm "Build de ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" build
