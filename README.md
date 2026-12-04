@@ -155,7 +155,7 @@ Testes feitos em dezembro de 2026, num Mac com Apple Silicon e buffer de 1024:
 - **`Source/PluginProcessor.*` e `Source/PluginEditor.*`:** o plugin e a interface, em JUCE 8.
 - **`ci/patch_juce.py`:** um pequeno patch no wrapper AU do JUCE. Ele passa para o plugin o carimbo de tempo de cada bloco, que é o relógio de amostras do Logic.
 - **`tests/`:** testes do núcleo e do plugin inteiro. Simulam o Logic com processamento em ordem aleatória, desligar e religar, reprodução em rajadas e saltos de posição.
-- **`.github/workflows/build-mac.yml`:** compila em um Mac do GitHub, em versão Universal, valida com `auval` e gera o `.pkg`. Também publica a Release quando recebe uma tag `v*`.
+- **`.github/workflows/build-mac.yml`:** compila em um Mac do GitHub, em versão Universal, valida com `auval` e gera o `.pkg`. Quando a versão no `CMakeLists.txt` muda, também publica a Release com o instalador.
 - **`build_mac.sh`:** compila no próprio Mac. Precisa das Command Line Tools e do CMake.
 
 Feito com [JUCE](https://juce.com).
