@@ -76,7 +76,10 @@ public:
     void paint (juce::Graphics&) override;
     void refresh();
 
+    juce::String getSetupWarning() const { return shownSetupWarning == "-" ? juce::String() : shownSetupWarning; }
+
 private:
+    juce::String shownSetupWarning { "-" };
     void rebuildTilesIfNeeded();
     void layoutTiles();
 
@@ -105,6 +108,8 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+
+    juce::String getSetupWarningForTest() const { return monitorPanel != nullptr ? monitorPanel->getSetupWarning() : juce::String ("(sem painel)"); }
 
 private:
     void timerCallback() override;

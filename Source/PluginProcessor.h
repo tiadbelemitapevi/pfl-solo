@@ -63,6 +63,11 @@ public:
 
     // 0 = sem relógio do Logic, 1 = host time, 2 = sample time
     int  getClockKind() const noexcept                  { return hostClockOk.load(); }
+
+    // Monitor: quando o Logic chamou o processamento pela última vez e o nível
+    // que está chegando no aux (o programa, normalmente a LIVE).
+    int64_t getMonitorLastProcessNs() const noexcept    { return monitorLastProcessNs.load(); }
+    int64_t getMonitorLastSignalNs() const noexcept     { return monitorLastSignalNs.load(); }
     const pfl::MonitorMixer& getMixer() const noexcept  { return mixer; }
     double getCurrentSampleRate() const noexcept        { return currentSampleRate.load(); }
 
@@ -79,6 +84,8 @@ private:
     std::atomic<int>    activeMode { -1 };
     std::atomic<int>    slotIndex  { -1 };
     std::atomic<int>    hostClockOk { 0 };
+    std::atomic<int64_t> monitorLastProcessNs { 0 };
+    std::atomic<int64_t> monitorLastSignalNs { 0 };
     std::atomic<double> currentSampleRate { 48000.0 };
     int64_t lastProcessWallNs = 0;          // só a thread de áudio
     int64_t lastProcessHostNs = 0;          // só a thread de áudio

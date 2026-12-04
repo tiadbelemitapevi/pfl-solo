@@ -104,6 +104,8 @@ ChannelPanel::ChannelPanel (PflAudioProcessor& p) : proc (p)
     addAndMakeVisible (meter);
 
     pflui::styleLabel (statusLabel, 13.0f, pflui::text);
+    statusLabel.setJustificationType (Justification::topLeft);
+    statusLabel.setMinimumHorizontalScale (1.0f);
     addAndMakeVisible (statusLabel);
 
     pflui::styleLabel (hintLabel, 12.0f, pflui::dimText);
@@ -130,7 +132,7 @@ void ChannelPanel::resized()
     r.removeFromTop (8);
     meter.setBounds (r.removeFromTop (8));
     r.removeFromTop (8);
-    statusLabel.setBounds (r.removeFromTop (20));
+    statusLabel.setBounds (r.removeFromTop (34));
     hintLabel.setBounds (r.removeFromTop (36));
 }
 
@@ -161,7 +163,7 @@ void ChannelPanel::refresh()
     if (proc.getSlot() < 0)
         status = "Limite de canais atingido (" + String (pfl::kMaxSlots) + ").";
     else if (reg.monitorCount.load() <= 0)
-        status = "Nenhum Monitor aberto: ponha um PFL Solo em modo Monitor no aux MON.";
+        status = pflui::u ("Falta o Monitor: crie o aux de monitor, mande a LIVE para ele e ponha um PFL Solo (função Monitor) nesse aux.");
     else
         status = "Monitor conectado.";
 
@@ -349,6 +351,23 @@ void MonitorPanel::refresh()
     statusLabel.setText (status, dontSendNotification);
     statusLabel.setColour (Label::textColourId, newCount > 0 ? pflui::orange : pflui::text);
 
+    // Aux de monitor montado direito? (processado pelo Logic e recebendo a LIVE)
+    String setupWarning;
+    const auto lastProc = proc.getMonitorLastProcessNs();
+    if (lastProc == 0 || now - lastProc > 600'000'000)
+        setupWarning = pflui::u ("Este aux não está sendo processado pelo Logic. Mande a LIVE para ele (envio ativo) e tire o mute dele.");
+    else if (now - proc.getMonitorLastSignalNs() > 2'000'000'000)
+        setupWarning = pflui::u ("Não está chegando nada neste aux. Mande a LIVE para ele (envio ativo, em 0 dB).");
+
+    if (setupWarning != shownSetupWarning)
+    {
+        shownSetupWarning = setupWarning;
+        hintLabel.setText (setupWarning.isNotEmpty() ? setupWarning
+                                                     : pflui::u ("Para ouvir um canal, ligue o PFL Solo no insert dele; desligue para sair do PFL. Aqui é só para conferir."),
+                           dontSendNotification);
+        hintLabel.setColour (Label::textColourId, setupWarning.isNotEmpty() ? pflui::orange : pflui::dimText);
+    }
+
     if (newCount != activeCount)
     {
         activeCount = newCount;
@@ -421,7 +440,7 @@ PflEditor::PflEditor (PflAudioProcessor& p)
     addAndMakeVisible (modeBox);
     modeAttach = std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment> (proc.apvts, "mode", modeBox);
 
-    setSize (380, 310);
+    setSize (380, 330);
     showMode (jmax (0, proc.getActiveMode()));
     startTimerHz (15);
 }
@@ -468,7 +487,7 @@ void PflEditor::showMode (int mode)
         channelPanel = std::make_unique<ChannelPanel> (proc);
         addAndMakeVisible (*channelPanel);
         setResizable (false, false);
-        setSize (380, 310);
+        setSize (380, 330);
     }
 
     resized();

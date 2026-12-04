@@ -4,6 +4,8 @@
 
 **[⬇️ Baixar o instalador (página de Releases)](https://github.com/tiadbelemitapevi/pfl-solo/releases/latest)**
 
+> **Antes de colocar o plugin:** crie um **aux de monitor** que sai no fone e **mande a LIVE para ele** por um envio. Só depois coloque o PFL Solo nesse aux (função Monitor) e nas trilhas (função Canal). O passo a passo está em [Como montar](#como-montar-siga-nesta-ordem).
+
 ![Janela do Monitor com dois canais em PFL](docs/tela-monitor.png)
 
 ---
@@ -27,22 +29,23 @@ O Logic não tem PFL, e o **PFL Solo** preenche essa falta.
 
 ## Como funciona
 
-São duas funções no mesmo plugin, escolhidas no topo da janela:
+São duas funções no mesmo plugin, escolhidas no topo da janela, e um aux de monitor que você cria no Logic:
 
 ```
 Canal (entrada ao vivo ou pista gravada)
-  [EQ] [Compressor] ... [PFL Solo · Canal] ──► fader ──► buses / LIVE  (não muda nada)
-                              │
-                              │ cópia do sinal (pré-fader)
-                              ▼
-Aux de monitor (MON)
-  ... [PFL Solo · Monitor] ──► saída do fone do operador
-        • sem nenhum canal em PFL: toca o que chega no MON
+  [EQ] [Compressor] ... [PFL Solo · Canal] ──► fader ──► buses ──► LIVE ──► transmissão (não muda nada)
+                              │                                     │
+                              │ cópia do sinal (pré-fader)           │ envio (Send) ativo, 0 dB
+                              ▼                                     ▼
+Aux de monitor (MON) ◄──────────────────────────────────────────────┘
+  [PFL Solo · Monitor] ──► saída do fone do operador
+        • sem nenhum canal em PFL: toca o que chega no MON (a LIVE)
         • com canal em PFL:        toca só os canais em PFL
 ```
 
-- **Canal:** fica no **último insert** de cada canal que você quer poder ouvir em PFL.
-- **Monitor:** fica no **aux de monitor**, aquele que vai para o fone. Só um por projeto.
+- **Aux de monitor (MON):** um aux que você cria, que **recebe a LIVE por um envio** e sai no fone do operador. Sem ele o PFL não tem por onde sair.
+- **Monitor:** a função do PFL Solo que fica **no aux de monitor**. Só um por projeto.
+- **Canal:** a função do PFL Solo que fica no **último insert** de cada canal que você quer poder ouvir.
 
 ## Instalação
 
@@ -56,28 +59,49 @@ O instalador coloca o plugin em `/Library/Audio/Plug-Ins/Components`. Se houver 
 
 **Requisitos:** macOS 11 ou mais novo, Mac com Apple Silicon ou Intel, e Logic Pro.
 
-## Como usar
+## Como montar (siga nesta ordem)
 
-### 1. Nos canais
+> **Importante:** o PFL precisa de um caminho até o fone. Por isso, **primeiro** você cria o aux de monitor e manda a LIVE para ele. **Só depois** coloca o PFL Solo no aux de monitor e nas trilhas. Se pular os passos 1 e 2, o PFL fica mudo.
+
+### Passo 1 — Crie o aux de monitoramento
+
+1. No canal da **LIVE** (o aux ou bus onde a mixagem da transmissão se soma), clique num slot de **envio (Send)** vazio e escolha um **Bus** livre, por exemplo **Bus 3**. O Logic cria um **aux novo** recebendo esse bus.
+2. Dê um nome claro a esse aux, por exemplo **MON**.
+3. Na **saída (Output)** do aux MON, escolha a saída que vai para o **fone do operador** (no template da igreja: **Saída 81-82**).
+
+Se você já tem um aux que vai para o fone, pode usar ele: só confira o passo 2.
+
+### Passo 2 — Mande a LIVE para o aux de monitor
+
+1. O envio da LIVE para o bus do MON tem que estar **ativo** (não pode ficar cinza/desligado) e em **0 dB**.
+2. Deixe o aux MON **sem mute**, com o fader no nível de fone que você usa.
+3. **Confira antes de seguir:** ainda sem plugin nenhum, o fone tem que tocar a LIVE. Se não tocar, o PFL também não vai tocar.
+
+Por que isso é obrigatório: o Monitor só toca alguma coisa se o Logic estiver processando o aux de monitor, e o Logic só processa um aux que está recebendo sinal e não está mutado. Além disso, sem nenhum PFL ligado, o que você quer ouvir no fone é justamente a LIVE.
+
+### Passo 3 — PFL Solo no aux de monitor
+
+1. Num insert do aux MON, coloque o **PFL Solo** e escolha a função **Monitor** no topo da janela.
+2. A janela deve mostrar **"Sem PFL: tocando o programa"**, sem aviso laranja. Se aparecer um aviso dizendo que o aux não está sendo processado ou que não está chegando nada, volte ao passo 2.
+
+Use **um** Monitor por projeto.
+
+### Passo 4 — PFL Solo nas trilhas
 
 - **Onde colocar:** em cada canal que você quer poder ouvir, ponha o **PFL Solo no último slot de insert**. Para canal mono, use a versão Mono; para estéreo, a Estéreo.
-- **Função:** deixe em **Canal**, que já é o padrão.
+- **Função:** deixe em **Canal**, que já é o padrão. A janela do canal mostra **"Monitor conectado"** quando o passo 3 está feito.
 - **Deixe desligado.** Desligado é o estado normal: sem PFL.
 - **Nome:** vem do nome do canal no Logic. Se quiser outro nome na janela do Monitor, digite na janela do plugin.
-
-> **Dica:** faça isso uma vez no seu template e salve com todos os PFL Solo **desligados**. O Logic salva o estado do insert; um que ficar ligado abre o projeto já em PFL.
 
 | Plugin ligado (canal em PFL) | Plugin desligado (sem PFL) |
 |---|---|
 | ![](docs/tela-canal-ligado.png) | ![](docs/tela-canal-desligado.png) |
 
-### 2. No aux de monitor (MON)
+### Passo 5 — Salve no template
 
-- **Onde colocar:** ponha um PFL Solo no aux que vai para o fone do operador e escolha a função **Monitor**.
-- **Sem PFL:** o aux continua tocando o que já chega nele (por exemplo, o LIVE).
-- **Com algum canal em PFL:** ele toca só esses canais.
+Salve o projeto (ou **Salvar como Modelo**) com todos os PFL Solo dos canais **desligados**. O Logic salva o estado do insert; um que ficar ligado abre o projeto já em PFL.
 
-### 3. No dia a dia
+## No dia a dia
 
 - **Para ouvir um canal:** passe o mouse no slot do PFL Solo desse canal e clique no botão de **liga/desliga** que aparece à esquerda.
 - **Para sair do PFL:** desligue de novo.
@@ -96,6 +120,7 @@ Você não precisa dela no dia a dia, mas ela ajuda a conferir:
   - o atraso do PFL no fone;
   - a sincronia. O normal é "**exata (relógio do Logic, amostras)**".
 - **Diferença de relógio:** canais alinhados entre si mostram o mesmo número.
+- **Avisos de montagem (em laranja):** aparecem se o aux de monitor não está sendo processado pelo Logic ou se não está chegando nada nele. Nos dois casos, confira os passos 1 e 2.
 
 ## Ao vivo e na pós
 
@@ -105,7 +130,7 @@ O PFL funciona sempre que o Logic **está processando** o canal:
 - **Na pós (mixando o que foi gravado):** pistas com áudio, **durante a reprodução**.
 - **Transporte parado, sem monitoração:** o Logic não processa o canal, então não há nada para ouvir no PFL.
 
-> **Importante para a pós:** na reprodução, o Logic também deixa de processar um canal que não está recebendo nada. Isso vale para o aux de monitor que estiver **mutado** ou sem nenhum sinal chegando. Nesse caso o Monitor não roda e o PFL fica mudo. Deixe o MON recebendo o programa (por exemplo, o LIVE) e sem mute. Isso também é o que você quer ouvir quando não há PFL.
+> **Importante, principalmente na pós:** o Logic deixa de processar um aux que está **mutado** ou sem nenhum sinal chegando. Nesse caso o Monitor não roda e o PFL fica mudo. Por isso os passos 1 e 2 (aux de monitor recebendo a LIVE, sem mute) são obrigatórios. A janela do Monitor avisa quando isso acontece.
 
 ## Perguntas frequentes
 
@@ -123,6 +148,9 @@ Sim. O canal mono toca nos dois lados do fone.
 
 **Quantos canais?**
 Até 128.
+
+**Liguei o PFL e não ouço nada. E agora?**
+Quase sempre é o aux de monitor: confira se a LIVE está sendo enviada para ele (envio ativo, em 0 dB), se ele não está mutado e se a saída dele é a do fone. Abra a janela do PFL Solo do aux: ela avisa se o aux não está sendo processado ou se não está chegando nada.
 
 **E se eu tiver dois Monitores no projeto?**
 Funciona, mas a janela avisa. O normal é um só, no aux do fone.
@@ -142,7 +170,7 @@ Testes feitos em dezembro de 2026, num Mac com Apple Silicon e buffer de 1024:
 
 ## Limitações conhecidas
 
-- O canal, e também o aux de monitor, precisa estar sendo processado pelo Logic. Veja "Ao vivo e na pós".
+- O canal, e também o aux de monitor, precisa estar sendo processado pelo Logic. Veja "Como montar" (passos 1 e 2) e "Ao vivo e na pós".
 - Ligar e desligar tem um fade curto, de poucos milissegundos, para não estalar.
 - Em hosts que não informam o relógio, a sincronia entre canais fica aproximada. O Logic informa.
 - O instalador não é assinado pela Apple. Por isso o macOS pode pedir a liberação descrita na instalação.
@@ -157,5 +185,7 @@ Testes feitos em dezembro de 2026, num Mac com Apple Silicon e buffer de 1024:
 - **`tests/`:** testes do núcleo e do plugin inteiro. Simulam o Logic com processamento em ordem aleatória, desligar e religar, reprodução em rajadas e saltos de posição.
 - **`.github/workflows/build-mac.yml`:** compila em um Mac do GitHub, em versão Universal, valida com `auval` e gera o `.pkg`. Quando a versão no `CMakeLists.txt` muda, também publica a Release com o instalador.
 - **`build_mac.sh`:** compila no próprio Mac. Precisa das Command Line Tools e do CMake.
+
+Veja também: [Compensação Automática](https://github.com/tiadbelemitapevi/compensacao-automatica), que alinha a latência de todos os canais com um clique.
 
 Feito com [JUCE](https://juce.com).

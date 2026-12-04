@@ -234,6 +234,15 @@ void PflAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         const float progDb   = programParam->load();
         const float progGain = progDb <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (progDb);
 
+        // Nível do que chega no aux (antes do PFL): serve para avisar se a LIVE
+        // não está sendo enviada para o aux de monitor.
+        float peak = 0.0f;
+        for (int ch = 0; ch < numCh; ++ch)
+            peak = juce::jmax (peak, buffer.getMagnitude (ch, 0, n));
+        if (peak > 1.0e-5f)   // acima de -100 dB
+            monitorLastSignalNs.store (now, std::memory_order_relaxed);
+        monitorLastProcessNs.store (now, std::memory_order_relaxed);
+
         mixer.process (buffer.getArrayOfWritePointers(), numCh, n, clockNs, clockKind, now, pflGain, progGain);
     }
 

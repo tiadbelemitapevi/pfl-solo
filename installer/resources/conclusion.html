@@ -1,13 +1,18 @@
 <!DOCTYPE html>
 <html lang="pt-BR"><head><meta charset="utf-8">
-<style>body{font-family:-apple-system,Helvetica,sans-serif;font-size:13px;line-height:1.45}h2{margin-top:0}li{margin-bottom:4px}</style>
+<style>body{font-family:-apple-system,Helvetica,sans-serif;font-size:13px;line-height:1.45}h2{margin-top:0}li{margin-bottom:5px}</style>
 </head><body>
-<h2>Pronto!</h2>
-<p>Abra o Logic Pro. O plugin aparece em <b>Audio Units › Keneth › PFL Solo</b>.</p>
+<h2>Pronto! Agora, no Logic, nesta ordem:</h2>
+<p>O plugin aparece em <b>Audio Units › Keneth › PFL Solo</b>.</p>
 <ol>
-<li>Em cada canal: PFL Solo no <b>último insert</b>, função <b>Canal</b>, e deixe <b>desligado</b>.</li>
-<li>No aux de monitor (MON): PFL Solo com a função <b>Monitor</b>.</li>
+<li><b>Crie o aux de monitor:</b> no canal da LIVE, clique num envio (Send) vazio e escolha um Bus livre (ex.: Bus 3).
+O Logic cria um aux recebendo esse bus. Chame de <b>MON</b> e ponha a saída dele no <b>fone do operador</b>.</li>
+<li><b>Mande a LIVE para ele:</b> o envio da LIVE para o MON precisa estar <b>ativo</b> e em <b>0 dB</b>, e o MON <b>sem mute</b>.
+Confira: sem plugin nenhum, o fone tem que tocar a LIVE.</li>
+<li><b>Só então, no aux MON:</b> PFL Solo com a função <b>Monitor</b>.</li>
+<li><b>Nas trilhas:</b> PFL Solo no <b>último insert</b>, função <b>Canal</b>, e deixe <b>desligado</b>.</li>
 <li>Para ouvir um canal: ligue o PFL Solo dele (botão de liga/desliga do insert). Desligue para sair.</li>
 </ol>
-<p>Se o Logic estava aberto durante a instalação, feche e abra de novo.</p>
+<p>Se o PFL ficar mudo, quase sempre é o aux de monitor (passos 1 e 2). A janela do PFL Solo no aux avisa.
+Se o Logic estava aberto durante a instalação, feche e abra de novo.</p>
 </body></html>

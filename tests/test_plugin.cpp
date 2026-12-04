@@ -197,8 +197,11 @@ int main()
     dir.createDirectory();
     taps[1]->setCustomName ({});
 
+    int64_t shotCycle = 1000000;
     auto feed = [&] (std::initializer_list<int> which)
     {
+        pflhost::renderSampleTime = (double) (shotCycle++ * n);
+        pflhost::renderTimeFlags = 1u;
         for (int k : which)
             {
                 AudioBuffer<float> buf (taps[k]->getTotalNumInputChannels(), n);
@@ -222,7 +225,32 @@ int main()
         AudioProcessor::TrackProperties tp; tp.name = nm; p->updateTrackProperties (tp);
     }
     pump (300);
-    snapshot (monitor, dir.getChildFile ("tela-monitor.png"), [&] { feed ({ 0, 2 }); });
+    // O aux de monitor recebendo a LIVE (como no passo 2 do README): sem aviso laranja.
+    auto feedMonitor = [&]
+    {
+        pflhost::renderSampleTime = (double) ((shotCycle - 1) * n);
+        pflhost::renderTimeFlags = 1u;
+        AudioBuffer<float> buf (2, n);
+        for (int ch = 0; ch < 2; ++ch)
+            for (int i = 0; i < n; ++i) buf.setSample (ch, i, 0.1f * std::sin ((float) i * 0.05f));
+        monitor.processBlock (buf, midi);
+    };
+
+    // Sem nada chegando no aux: o Monitor avisa (aviso de montagem).
+    {
+        std::unique_ptr<AudioProcessorEditor> ed (monitor.createEditor());
+        for (int i = 0; i < 12; ++i) { pump (25); }
+        auto* mp = dynamic_cast<PflEditor*> (ed.get());
+        CHECK (mp != nullptr && mp->getSetupWarningForTest().contains (String::fromUTF8 ("não está sendo processado")),
+               "Monitor sem processamento deveria avisar");
+        for (int i = 0; i < 260; ++i) { AudioBuffer<float> z (2, n); z.clear(); monitor.processBlock (z, midi); pump (10); }
+        CHECK (mp != nullptr && mp->getSetupWarningForTest().contains (String::fromUTF8 ("Não está chegando nada")),
+               "Monitor sem sinal deveria avisar: " << (mp ? mp->getSetupWarningForTest() : String()));
+        for (int i = 0; i < 20; ++i) { feedMonitor(); pump (10); }
+        CHECK (mp != nullptr && mp->getSetupWarningForTest().isEmpty(), "Monitor recebendo a LIVE não deveria avisar");
+    }
+
+    snapshot (monitor, dir.getChildFile ("tela-monitor.png"), [&] { feed ({ 0, 2 }); feedMonitor(); });
 
     std::cout << std::endl << (failures == 0 ? "TUDO OK" : "HOUVE FALHAS") << " (" << failures << " falhas)" << std::endl;
     return failures == 0 ? 0 : 1;
