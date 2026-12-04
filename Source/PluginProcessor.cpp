@@ -2,6 +2,14 @@
 #include "PluginEditor.h"
 #include <chrono>
 
+// Preenchidos pelo wrapper AU (JUCE com um pequeno patch, ver CI) logo antes de
+// cada processBlock, na mesma thread: o carimbo de tempo que o Logic passou.
+namespace pflhost
+{
+    thread_local double       renderSampleTime = 0.0;
+    thread_local unsigned int renderTimeFlags  = 0;
+}
+
 //==============================================================================
 juce::AudioProcessorValueTreeState::ParameterLayout PflAudioProcessor::createLayout()
 {
@@ -117,8 +125,10 @@ void PflAudioProcessor::timerCallback()
 //==============================================================================
 void PflAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
+    juce::ignoreUnused (samplesPerBlock);
     currentSampleRate.store (sampleRate);
-    reg.noteBlockSize (juce::jmin (samplesPerBlock, 2048));
+    lastRenderSampleTime = -1.0;
+    lastRenderN = 0;
     mixer.prepare (sampleRate);
 }
 
@@ -152,11 +162,36 @@ void PflAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
             if (auto h = pos->getHostTimeNs())
                 hostNs = (int64_t) *h;
 
-    hostClockOk.store (hostNs != 0, std::memory_order_relaxed);
-
     const int mode = activeMode.load (std::memory_order_acquire);
     const double sr = currentSampleRate.load (std::memory_order_relaxed);
     const int64_t now = wallClockNs();
+
+    // Relógio do Logic para alinhar os canais: o host time, se vier; senão, o
+    // sample time do carimbo do AU, desde que ele ande certinho de bloco em bloco
+    // (com o transporte parado ele pode ficar congelado).
+    int64_t clockNs = 0;
+    int clockKind = 0;
+
+    if (hostNs != 0)
+    {
+        clockNs = hostNs;
+        clockKind = 1;
+    }
+    else if ((pflhost::renderTimeFlags & 1u) != 0)   // kAudioTimeStampSampleTimeValid
+    {
+        const double st = pflhost::renderSampleTime;
+        const bool continuous = lastRenderN > 0 && std::abs (st - (lastRenderSampleTime + lastRenderN)) < 2.0;
+        lastRenderSampleTime = st;
+        lastRenderN = n;
+
+        if (continuous)
+        {
+            clockNs = (int64_t) std::llround (st * 1.0e9 / (sr > 0 ? sr : 48000.0));
+            clockKind = 2;
+        }
+    }
+
+    hostClockOk.store (clockKind, std::memory_order_relaxed);
 
     if (mode == modeChannel)
     {
@@ -173,7 +208,8 @@ void PflAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         const int s = slotIndex.load (std::memory_order_acquire);
 
         if (s >= 0)
-            pfl::writeTapBlock (reg.slots[s], buffer.getArrayOfReadPointers(), numCh, n, hostNs, sr, newRun, now);
+            pfl::writeTapBlock (reg.slots[s], buffer.getArrayOfReadPointers(), numCh, n,
+                                clockNs, clockKind, sr, newRun, now);
     }
     else if (mode == modeMonitor)
     {
@@ -181,7 +217,7 @@ void PflAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mi
         const float progDb   = programParam->load();
         const float progGain = progDb <= -59.9f ? 0.0f : juce::Decibels::decibelsToGain (progDb);
 
-        mixer.process (buffer.getArrayOfWritePointers(), numCh, n, hostNs, now, pflGain, progGain);
+        mixer.process (buffer.getArrayOfWritePointers(), numCh, n, clockNs, clockKind, now, pflGain, progGain);
     }
 
     for (int ch = numCh; ch < buffer.getNumChannels(); ++ch)

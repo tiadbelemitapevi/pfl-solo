@@ -61,7 +61,9 @@ public:
     juce::String getTrackName() const;
     juce::String getDisplayName() const;
 
-    bool isHostClockOk() const noexcept                 { return hostClockOk.load(); }
+    // 0 = sem relógio do Logic, 1 = host time, 2 = sample time
+    int  getClockKind() const noexcept                  { return hostClockOk.load(); }
+    const pfl::MonitorMixer& getMixer() const noexcept  { return mixer; }
     double getCurrentSampleRate() const noexcept        { return currentSampleRate.load(); }
 
     juce::AudioProcessorValueTreeState apvts;
@@ -76,10 +78,12 @@ private:
 
     std::atomic<int>    activeMode { -1 };
     std::atomic<int>    slotIndex  { -1 };
-    std::atomic<bool>   hostClockOk { false };
+    std::atomic<int>    hostClockOk { 0 };
     std::atomic<double> currentSampleRate { 48000.0 };
     int64_t lastProcessWallNs = 0;          // só a thread de áudio
     int64_t lastProcessHostNs = 0;          // só a thread de áudio
+    double  lastRenderSampleTime = -1.0;    // só a thread de áudio
+    int     lastRenderN = 0;                // só a thread de áudio
 
     std::atomic<float>* modeParam      = nullptr;
     std::atomic<float>* pflLevelParam  = nullptr;

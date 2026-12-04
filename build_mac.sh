@@ -24,6 +24,7 @@ if [ ! -f "$JUCE_DIR/CMakeLists.txt" ]; then
     echo "== Baixando o JUCE $JUCE_TAG para $JUCE_DIR"
     git clone --depth 1 --branch "$JUCE_TAG" https://github.com/juce-framework/JUCE.git "$JUCE_DIR"
 fi
+python3 ci/patch_juce.py "$JUCE_DIR"
 
 echo "== Teste do núcleo"
 clang++ -std=c++17 -O2 -o /tmp/pfl_test_core tests/test_core.cpp

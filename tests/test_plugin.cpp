@@ -10,6 +10,12 @@
 
 using namespace juce;
 
+namespace pflhost
+{
+    extern thread_local double       renderSampleTime;
+    extern thread_local unsigned int renderTimeFlags;
+}
+
 static int failures = 0;
 #define CHECK(cond, msg) do { if (! (cond)) { ++failures; std::cout << "FALHOU: " << msg << std::endl; } } while (0)
 
@@ -79,76 +85,91 @@ int main()
     monitor.setPlayHead (&heads[4]);
     monitor.prepareToPlay (sr, n);
 
-    std::mt19937 rng (42);
-    const int cycles = 1500;
-    std::vector<float> monOut ((size_t) cycles * n);
-    MidiBuffer midi;
-    bool passthroughOk = true;
-
-    // Plugin ligado em cada canal, por ciclo:
-    //  BUMBO e BAIXO-LO: ligados de 100 a 899. CAIXA-TOP: sempre desligado (não processado).
-    //  BRANCO: desligado com o host chamando processBlockBypassed.
-    auto isOn = [] (int k, int c) { return (k == 0 || k == 2) && c >= 100 && c < 900; };
-
-    for (int c = 0; c < cycles; ++c)
+    // useSampleClock: como o Logic faz (sem host time; só o sample time do carimbo do AU).
+    auto runScenario = [&] (bool useSampleClock, int64_t offsetCycles)
     {
-        const int64_t g0 = (int64_t) c * n;
-        const int64_t host = 7'000'000'000LL + (int64_t) std::llround ((double) g0 * 1e9 / sr);
-        for (auto& h : heads) h.hostNs = host;
+        std::mt19937 rng (42);
+        const int cycles = 1500;
+        std::vector<float> monOut ((size_t) cycles * n);
+        MidiBuffer midi;
+        bool passthroughOk = true;
 
-        std::vector<int> order { 0, 1, 2, 3, 4 };
-        std::shuffle (order.begin(), order.end(), rng);
+        // Plugin ligado em cada canal, por ciclo:
+        //  BUMBO e BAIXO-LO: ligados de 100 a 899. CAIXA-TOP: sempre desligado (não processado).
+        //  BRANCO: desligado com o host chamando processBlockBypassed.
+        auto isOn = [] (int k, int c) { return (k == 0 || k == 2) && c >= 100 && c < 900; };
 
-        for (int who : order)
+        for (int c = 0; c < cycles; ++c)
         {
-            if (who < 4)
-            {
-                auto* p = taps[who];
-                AudioBuffer<float> buf (p->getTotalNumInputChannels(), n);
-                for (int ch = 0; ch < buf.getNumChannels(); ++ch)
-                    for (int i = 0; i < n; ++i)
-                        buf.setSample (ch, i, ((g0 + i) % 4800 == 1000) ? 1.0f : 0.0f);
-                AudioBuffer<float> copy (buf);
+            const int64_t g0 = (int64_t) c * n;
+            const int64_t gAbs = (offsetCycles + c) * (int64_t) n;
+            const int64_t host = 7'000'000'000LL + (int64_t) std::llround ((double) gAbs * 1e9 / sr);
+            for (auto& h : heads) h.hostNs = useSampleClock ? 0 : host;
+            pflhost::renderSampleTime = (double) gAbs;
+            pflhost::renderTimeFlags  = useSampleClock ? 1u : 0u;
 
-                if (who == 3)               { p->processBlockBypassed (buf, midi); continue; }
-                if (! isOn (who, c))        continue;
-                p->processBlock (buf, midi);
-                for (int ch = 0; ch < buf.getNumChannels(); ++ch)
-                    for (int i = 0; i < n; ++i)
-                        if (buf.getSample (ch, i) != copy.getSample (ch, i)) passthroughOk = false;
-            }
-            else
+            std::vector<int> order { 0, 1, 2, 3, 4 };
+            std::shuffle (order.begin(), order.end(), rng);
+
+            for (int who : order)
             {
-                AudioBuffer<float> buf (2, n);
-                for (int ch = 0; ch < 2; ++ch)
+                if (who < 4)
+                {
+                    auto* p = taps[who];
+                    AudioBuffer<float> buf (p->getTotalNumInputChannels(), n);
+                    for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+                        for (int i = 0; i < n; ++i)
+                            buf.setSample (ch, i, ((g0 + i) % 4800 == 1000) ? 1.0f : 0.0f);
+                    AudioBuffer<float> copy (buf);
+
+                    if (who == 3)               { p->processBlockBypassed (buf, midi); continue; }
+                    if (! isOn (who, c))        continue;
+                    p->processBlock (buf, midi);
+                    for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+                        for (int i = 0; i < n; ++i)
+                            if (buf.getSample (ch, i) != copy.getSample (ch, i)) passthroughOk = false;
+                }
+                else
+                {
+                    AudioBuffer<float> buf (2, n);
+                    for (int ch = 0; ch < 2; ++ch)
+                        for (int i = 0; i < n; ++i)
+                            buf.setSample (ch, i, 0.01f);
+                    monitor.processBlock (buf, midi);
                     for (int i = 0; i < n; ++i)
-                        buf.setSample (ch, i, 0.01f);
-                monitor.processBlock (buf, midi);
-                for (int i = 0; i < n; ++i)
-                    monOut[(size_t) (g0 + i)] = buf.getSample (0, i);
+                        monOut[(size_t) (g0 + i)] = buf.getSample (0, i);
+                }
             }
         }
-    }
 
-    CHECK (passthroughOk, "o canal alterou o áudio (deveria passar intacto)");
+        const String label = useSampleClock ? String::fromUTF8 ("relógio de amostras") : String ("host time");
+        CHECK (passthroughOk, label << ": o canal alterou o áudio (deveria passar intacto)");
 
-    int peaks = 0; bool ampOk = true, latOk = true;
-    const int D = pfl::MonitorMixer::currentDelayFrames();
-    for (int64_t i = 200 * n; i < 880 * n; ++i)
-        if (monOut[(size_t) i] > 0.5f)
-        {
-            ++peaks;
-            if (std::abs (monOut[(size_t) i] - 2.0f) > 1e-4f) ampOk = false;
-            if ((i - 1000) % 4800 != D) latOk = false;
-        }
-    CHECK (peaks > 0, "nenhum impulso no Monitor");
-    CHECK (ampOk, "BUMBO e BAIXO-LO não chegaram alinhados (soma deveria ser 2)");
-    CHECK (latOk, "latência do PFL diferente de " << D);
-    CHECK (std::abs (monOut[50 * n] - 0.01f) < 1e-6f, "programa não passou sem PFL");
-    CHECK (std::abs (monOut[500 * n + 3]) < 1e-6f, "programa não foi mutado durante o PFL");
-    CHECK (std::abs (monOut[1400 * n] - 0.01f) < 1e-6f, "programa não voltou depois de limpar o PFL");
-    std::cout << "Áudio: " << peaks << " impulsos, latência do PFL " << D << " amostras ("
-              << String (1000.0 * D / sr, 1) << " ms)" << std::endl;
+        int peaks = 0; bool ampOk = true, latOk = true;
+        const int D = monitor.getMixer().delayFrames();
+        for (int64_t i = 200 * n; i < 880 * n; ++i)
+            if (monOut[(size_t) i] > 0.5f)
+            {
+                ++peaks;
+                if (std::abs (monOut[(size_t) i] - 2.0f) > 1e-4f) ampOk = false;
+                if ((i - 1000) % 4800 != D) latOk = false;
+            }
+        CHECK (peaks > 0, label << ": nenhum impulso no Monitor");
+        CHECK (ampOk, label << ": BUMBO e BAIXO-LO não chegaram alinhados (soma deveria ser 2)");
+        CHECK (latOk, label << ": latência do PFL diferente de " << D);
+        CHECK (std::abs (monOut[50 * n] - 0.01f) < 1e-6f, label << ": programa não passou sem PFL");
+        CHECK (std::abs (monOut[500 * n + 3]) < 1e-6f, label << ": programa não foi mutado durante o PFL");
+        CHECK (std::abs (monOut[1400 * n] - 0.01f) < 1e-6f, label << ": programa não voltou depois de desligar");
+        CHECK (monitor.getMixer().clockKindUsed() == (useSampleClock ? 2 : 1), label << ": relógio usado errado");
+        std::cout << "Áudio (" << label << "): " << peaks << " impulsos, latência do PFL " << D << " amostras ("
+                  << String (1000.0 * D / sr, 1) << " ms)" << std::endl;
+    };
+
+    MidiBuffer midi;
+    runScenario (false, 0);
+    pump (300);   // tempo real passa: os canais ficam "desligados" antes do próximo cenário
+    runScenario (true, 100000);
+    pump (300);
 
     // Estado salvo: a função Monitor e o nome digitado voltam ao reabrir o projeto.
     {

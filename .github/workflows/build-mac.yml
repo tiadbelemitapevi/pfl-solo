@@ -14,8 +14,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Baixar JUCE 8.0.4
-        run: git clone --depth 1 --branch 8.0.4 https://github.com/juce-framework/JUCE.git ../JUCE
+      - name: Baixar JUCE 8.0.4 (com o patch do carimbo de tempo do AU)
+        run: |
+          git clone --depth 1 --branch 8.0.4 https://github.com/juce-framework/JUCE.git ../JUCE
+          python3 ci/patch_juce.py ../JUCE
 
       - name: Teste do núcleo
         run: |

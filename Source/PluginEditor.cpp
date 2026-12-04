@@ -351,12 +351,22 @@ void MonitorPanel::refresh()
     }
 
     const double sr = proc.getCurrentSampleRate();
-    const double ms = 1000.0 * pfl::MonitorMixer::currentDelayFrames() / (sr > 0 ? sr : 48000.0);
+    const auto& mx = proc.getMixer();
+    const double ms = 1000.0 * mx.delayFrames() / (sr > 0 ? sr : 48000.0);
+
+    String sync;
+    if (mx.clockKindUsed() == 0)
+        sync = pflui::u ("aproximada (sem relógio do Logic)");
+    else if (mx.numMisaligned() > 0)
+        sync = pflui::u ("ATENÇÃO: ") + String (mx.numMisaligned()) + " canal(is) fora do tempo";
+    else
+        sync = pflui::u ("exata (relógio do Logic")
+             + (mx.clockKindUsed() == 1 ? pflui::u (", host)") : pflui::u (", amostras)"));
 
     String info;
     info << tiles.size() << (tiles.size() == 1 ? " canal" : " canais")
          << "  |  atraso do PFL: " << String (ms, 1) << " ms"
-         << "  |  sincronia: " << (proc.isHostClockOk() ? pflui::u ("relógio do Logic (alinhada)") : pflui::u ("aproximada (sem relógio do host)"));
+         << "  |  sincronia: " << sync;
 
     if (reg.monitorCount.load() > 1)
         info << pflui::u ("  |  atenção: ") << reg.monitorCount.load() << " Monitores abertos";

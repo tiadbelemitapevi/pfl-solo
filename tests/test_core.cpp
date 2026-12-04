@@ -26,6 +26,8 @@ struct Tap
     int64_t lastCycle = -100;                                            // para detectar "acabou de ligar"
 };
 
+static int lastD = 256;
+
 static std::vector<float> run (int numCycles, int n, bool useHostTime, std::vector<Tap>& taps,
                                unsigned seed, int monitorBlockMultiple = 1, float program = 0.01f)
 {
@@ -68,7 +70,7 @@ static std::vector<float> run (int numCycles, int n, bool useHostTime, std::vect
                 // Relógio do sistema: início do ciclo + atraso aleatório (até 60% do ciclo).
                 const int64_t wall = base + (int64_t) std::llround ((double) g0 * 1.0e9 / sr)
                                    + (int64_t) (jitter (rng) * 0.6 * n * 1.0e9 / sr);
-                writeTapBlock (reg.slots[t.slot], ptrs, t.channels, n, hostNs, sr, newRun, wall);
+                writeTapBlock (reg.slots[t.slot], ptrs, t.channels, n, hostNs, useHostTime ? 1 : 0, sr, newRun, wall);
                 reg.noteBlockSize (n);
             }
             else
@@ -85,7 +87,8 @@ static std::vector<float> run (int numCycles, int n, bool useHostTime, std::vect
                 float* io[2] = { bufL.data(), bufR.data() };
                 const int64_t mWall = base + (int64_t) std::llround ((double) mg0 * 1.0e9 / sr)
                                     + (int64_t) (jitter (rng) * 0.6 * n * 1.0e9 / sr);
-                mixer.process (io, 2, mn, mHost, mWall, 1.0f, 0.0f);
+                mixer.process (io, 2, mn, mHost, useHostTime ? 1 : 0, mWall, 1.0f, 0.0f);
+                lastD = mixer.delayFrames();
 
                 for (int i = 0; i < mn; ++i)
                     out[(size_t) (mg0 + i)] = bufL[i];
@@ -128,7 +131,7 @@ int main()
         }
 
         auto out = run (1500, n, true, taps, seed);
-        const int D = MonitorMixer::currentDelayFrames();
+        const int D = lastD;
 
         std::vector<int64_t> pos; std::vector<float> amp;
         peaksIn (out, 100 * n, 1500 * n, pos, amp);

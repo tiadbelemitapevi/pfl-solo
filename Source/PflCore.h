@@ -43,8 +43,9 @@ struct Slot
 
     // Carimbo do último bloco escrito, protegido por seqlock.
     std::atomic<uint32_t> stampSeq    { 0 };
-    std::atomic<int64_t>  stampTimeNs { 0 };    // host time do ciclo (ou relógio do sistema)
-    std::atomic<bool>     stampIsHost { false };// true = stampTimeNs é o relógio do host
+    std::atomic<int64_t>  stampTimeNs { 0 };    // relógio do Logic no ciclo (em ns)
+    std::atomic<int>      stampKind   { 0 };    // 0 = sem relógio, 1 = host, 2 = amostras
+    std::atomic<int64_t>  stampWallNs { 0 };    // relógio do sistema no mesmo bloco
     std::atomic<int64_t>  stampPos    { 0 };    // writePos no início desse bloco
     std::atomic<double>   sampleRate  { 48000.0 };
 
@@ -80,6 +81,8 @@ struct Registry
                 s.level.store (0.0f);
                 s.lastWallNs.store (0);
                 s.stampTimeNs.store (0);
+                s.stampKind.store (0);
+                s.stampWallNs.store (0);
                 s.stampPos.store (0);
                 s.name[0] = 0;
                 s.serial.store (nextSerial.fetch_add (1));
@@ -130,10 +133,12 @@ inline bool isSlotLive (const Slot& s, int64_t nowWallNs) noexcept
 
 //==============================================================================
 // Thread de áudio da instância Canal. O áudio passa intacto; só é copiado.
+// clockNs/clockKind: relógio do Logic neste ciclo (kind 0 = não há).
 // newRun = o plugin acabou de ser ligado (ou é o primeiro bloco): o que estiver
 // antes no buffer é áudio velho e não pode ser tocado.
 inline void writeTapBlock (Slot& s, const float* const* ch, int numCh, int n,
-                           int64_t hostTimeNs, double sampleRate, bool newRun, int64_t wallNs) noexcept
+                           int64_t clockNs, int clockKind, double sampleRate,
+                           bool newRun, int64_t wallNs) noexcept
 {
     if (n <= 0 || numCh <= 0)
         return;
@@ -160,8 +165,9 @@ inline void writeTapBlock (Slot& s, const float* const* ch, int numCh, int n,
     const uint32_t seq = s.stampSeq.load (std::memory_order_relaxed);
     s.stampSeq.store (seq + 1, std::memory_order_relaxed);
     std::atomic_thread_fence (std::memory_order_release);
-    s.stampTimeNs.store (hostTimeNs != 0 ? hostTimeNs : wallNs, std::memory_order_relaxed);
-    s.stampIsHost.store (hostTimeNs != 0, std::memory_order_relaxed);
+    s.stampTimeNs.store (clockKind != 0 ? clockNs : 0, std::memory_order_relaxed);
+    s.stampKind.store (clockKind, std::memory_order_relaxed);
+    s.stampWallNs.store (wallNs, std::memory_order_relaxed);
     s.stampPos.store (w, std::memory_order_relaxed);
     s.sampleRate.store (sampleRate, std::memory_order_relaxed);
     s.stampSeq.store (seq + 2, std::memory_order_release);
@@ -174,7 +180,16 @@ inline void writeTapBlock (Slot& s, const float* const* ch, int numCh, int n,
     s.level.store (std::max (lv, pk), std::memory_order_relaxed);
 }
 
-inline bool readStamp (const Slot& s, int64_t& timeNs, int64_t& pos, double& sr, bool& isHost) noexcept
+struct Stamp
+{
+    int64_t timeNs = 0;
+    int     kind   = 0;
+    int64_t wallNs = 0;
+    int64_t pos    = 0;
+    double  sr     = 48000.0;
+};
+
+inline bool readStamp (const Slot& s, Stamp& st) noexcept
 {
     for (int attempt = 0; attempt < 8; ++attempt)
     {
@@ -182,10 +197,11 @@ inline bool readStamp (const Slot& s, int64_t& timeNs, int64_t& pos, double& sr,
         if (s1 & 1u)
             continue;
 
-        timeNs = s.stampTimeNs.load (std::memory_order_relaxed);
-        pos    = s.stampPos.load (std::memory_order_relaxed);
-        sr     = s.sampleRate.load (std::memory_order_relaxed);
-        isHost = s.stampIsHost.load (std::memory_order_relaxed);
+        st.timeNs = s.stampTimeNs.load (std::memory_order_relaxed);
+        st.kind   = s.stampKind.load (std::memory_order_relaxed);
+        st.wallNs = s.stampWallNs.load (std::memory_order_relaxed);
+        st.pos    = s.stampPos.load (std::memory_order_relaxed);
+        st.sr     = s.sampleRate.load (std::memory_order_relaxed);
         std::atomic_thread_fence (std::memory_order_acquire);
 
         if (s.stampSeq.load (std::memory_order_relaxed) == s1)
@@ -209,11 +225,11 @@ public:
     }
 
     // io: 1 ou 2 canais, processados no lugar.
-    // hostTimeNs: relógio do host neste ciclo (0 = não informado).
-    // wallNs: relógio do sistema agora (usado só se o host não informar o dele).
+    // clockNs/clockKind: relógio do Logic neste ciclo (kind 0 = não há).
+    // wallNs: relógio do sistema agora.
     // pflGain: volume do PFL (linear). programGainDuringPfl: quanto do programa
     // (o que chega no aux) continua tocando enquanto há PFL ligado (0 = mudo).
-    void process (float* const* io, int numCh, int n, int64_t hostTimeNs, int64_t wallNs,
+    void process (float* const* io, int numCh, int n, int64_t clockNs, int clockKind, int64_t wallNs,
                   float pflGain, float programGainDuringPfl) noexcept
     {
         int offset = 0;
@@ -223,20 +239,18 @@ public:
             const int chunk = std::min (kMaxChunk, n - offset);
             float* ptrs[2] = { io[0] + offset, numCh > 1 ? io[1] + offset : nullptr };
             const int64_t off = (int64_t) std::llround ((double) offset * 1.0e9 / sampleRate);
-            processChunk (ptrs, numCh, chunk, hostTimeNs != 0 ? hostTimeNs + off : 0,
+            processChunk (ptrs, numCh, chunk, clockKind != 0 ? clockNs + off : 0, clockKind,
                           wallNs + off, pflGain, programGainDuringPfl);
             offset += chunk;
         }
     }
 
-    // Atraso do PFL em relação ao canal, em frames (para mostrar na tela).
-    static int currentDelayFrames() noexcept
-    {
-        return delayFor (registry().maxBlock.load (std::memory_order_relaxed));
-    }
-
-    // Quantos canais estão tocando no Monitor agora (para a tela).
-    int numAudible() const noexcept { return audibleCount.load (std::memory_order_relaxed); }
+    // Para a tela (atualizado a cada bloco):
+    int numAudible() const noexcept   { return audibleCount.load (std::memory_order_relaxed); }
+    int numExact() const noexcept     { return exactCount.load (std::memory_order_relaxed); }
+    int numMisaligned() const noexcept{ return misalignedCount.load (std::memory_order_relaxed); }
+    int delayFrames() const noexcept  { return currentDelay.load (std::memory_order_relaxed); }
+    int clockKindUsed() const noexcept{ return lastClockKind.load (std::memory_order_relaxed); }
 
 private:
     struct Reader
@@ -253,18 +267,28 @@ private:
         return std::clamp (2 * maxBlock, 256, kRingFrames / 4);
     }
 
-    void processChunk (float* const* io, int numCh, int n, int64_t hostTimeNs, int64_t wallNs,
+    void processChunk (float* const* io, int numCh, int n, int64_t clockNs, int clockKind, int64_t wallNs,
                        float pflGain, float programGainDuringPfl) noexcept
     {
         auto& reg = registry();
-        const int    maxB      = std::max (reg.maxBlock.load (std::memory_order_relaxed), n);
+
+        // Maior bloco entre o Monitor e os canais ativos agora.
+        int maxB = n;
+        for (auto& s : reg.slots)
+        {
+            if (s.claimed.load (std::memory_order_relaxed) != 1) continue;
+            const int64_t lw = s.lastWallNs.load (std::memory_order_relaxed);
+            if (lw != 0 && wallNs - lw < 200'000'000)
+                maxB = std::max (maxB, std::min (s.lastBlock.load (std::memory_order_relaxed), kMaxChunk));
+        }
+
         const int    D         = delayFor (maxB);
         const float  rampStep  = 1.0f / (float) (0.005 * sampleRate);   // 5 ms
         const double nNs       = (double) n * 1.0e9 / sampleRate;
 
         std::fill (accL, accL + n, 0.0f);
         std::fill (accR, accR + n, 0.0f);
-        int audible = 0;
+        int audible = 0, exactN = 0, misalignedN = 0;
 
         for (int i = 0; i < kMaxSlots; ++i)
         {
@@ -293,34 +317,44 @@ private:
             bool    haveTarget = false;
             bool    exact      = false;
             int64_t target     = 0;
-            int64_t sTime = 0, sPos = 0;
-            double  sSr = sampleRate;
-            bool    sIsHost = false;
+            Stamp   sp;
 
-            if (readStamp (s, sTime, sPos, sSr, sIsHost) && sTime != 0)
+            if (readStamp (s, sp) && sp.wallNs != 0)
             {
                 const int    tapBlock   = std::max (1, s.lastBlock.load (std::memory_order_relaxed));
-                const double tapBlockNs = (double) tapBlock * 1.0e9 / sSr;
+                const double tapBlockNs = (double) tapBlock * 1.0e9 / sp.sr;
 
-                if (hostTimeNs != 0 && sIsHost)
+                // Pelo relógio do sistema: o canal foi processado há pouco?
+                const int64_t wdt = wallNs - sp.wallNs;
+                const bool wallFresh = wdt > -50'000'000 && (double) wdt <= 3.0 * tapBlockNs + nNs + 3.0e6;
+
+                if (clockKind != 0 && sp.kind == clockKind && sp.timeNs != 0)
                 {
-                    // Relógio do host (o normal no Logic): exato.
-                    // Ligado: o canal processou este ciclo ou o anterior.
-                    const int64_t dt = hostTimeNs - sTime;
-                    live = dt > -100'000'000 && (double) dt <= tapBlockNs + 0.5 * nNs;
+                    // Relógio do Logic (exato). Ligado: o canal processou este
+                    // ciclo ou o anterior (e o relógio do sistema confirma).
+                    const int64_t dt = clockNs - sp.timeNs;
+                    live = wallFresh && dt > -100'000'000 && (double) dt <= tapBlockNs + 0.5 * nNs;
 
                     // Posição-alvo: todos os canais ficam alinhados entre si, não
                     // importa em que ordem o Logic processou cada um.
-                    target = sPos + (int64_t) std::llround ((double) dt * 1.0e-9 * sSr) - D;
+                    const int64_t dtSamples = (int64_t) std::llround ((double) dt * 1.0e-9 * sp.sr);
+                    target = sp.pos + dtSamples - D;
                     haveTarget = exact = true;
+
+                    if (live)
+                    {
+                        ++exactN;
+                        const int64_t rem = ((dtSamples % tapBlock) + tapBlock) % tapBlock;
+                        if (std::min (rem, tapBlock - rem) > 2)
+                            ++misalignedN;
+                    }
                 }
-                else if (! sIsHost && wallNs != 0)
+                else
                 {
-                    // Sem relógio do host: usa o relógio do sistema, arredondando
-                    // para blocos inteiros (o momento exato dentro do ciclo varia).
-                    const int64_t dt = wallNs - sTime;
-                    live = dt > -50'000'000 && (double) dt <= 2.5 * tapBlockNs + nNs + 2.0e6;
-                    target = sPos + (int64_t) std::llround ((double) dt / tapBlockNs) * tapBlock - D;
+                    // Sem relógio do Logic: usa o do sistema, arredondando para
+                    // blocos inteiros (o momento exato dentro do ciclo varia).
+                    live = wallFresh;
+                    target = sp.pos + (int64_t) std::llround ((double) wdt / tapBlockNs) * tapBlock - D;
                     haveTarget = true;
                 }
             }
@@ -390,6 +424,10 @@ private:
         }
 
         audibleCount.store (audible, std::memory_order_relaxed);
+        exactCount.store (exactN, std::memory_order_relaxed);
+        misalignedCount.store (misalignedN, std::memory_order_relaxed);
+        currentDelay.store (D, std::memory_order_relaxed);
+        lastClockKind.store (clockKind, std::memory_order_relaxed);
 
         const float progTarget = audible > 0 ? programGainDuringPfl : 1.0f;
         const float progStep   = 1.0f / (float) (0.020 * sampleRate); // 20 ms
@@ -422,7 +460,8 @@ private:
 
     double sampleRate  = 48000.0;
     float  programGain = 1.0f;
-    std::atomic<int> audibleCount { 0 };
+    std::atomic<int> audibleCount { 0 }, exactCount { 0 }, misalignedCount { 0 };
+    std::atomic<int> currentDelay { 256 }, lastClockKind { 0 };
     Reader readers[kMaxSlots];
     float  accL[kMaxChunk] {};
     float  accR[kMaxChunk] {};
