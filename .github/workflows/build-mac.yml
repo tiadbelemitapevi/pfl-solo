@@ -90,12 +90,18 @@ jobs:
           git commit -qm "Build de ${GITHUB_SHA}"
           git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" build
 
-      - name: Publicar Release (só em tags v*)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Publicar Release (quando a versão ainda não tem uma)
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" "dist/PFL-Solo-$VERSION.pkg" \
-             --repo "${{ github.repository }}" \
-             --title "PFL Solo $VERSION" \
-             --notes-file installer/release-notes.md
+          TAG="v$VERSION"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "A Release $TAG já existe; nada a fazer (mude a versão no CMakeLists.txt para publicar outra)."
+          else
+            gh release create "$TAG" "dist/PFL-Solo-$VERSION.pkg" \
+               --repo "${{ github.repository }}" \
+               --target "$GITHUB_SHA" \
+               --title "PFL Solo $VERSION" \
+               --notes-file installer/release-notes.md
+          fi
