@@ -1,0 +1,47 @@
+name: Compilar PFL Solo (Mac)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Baixar JUCE 8.0.4
+        run: git clone --depth 1 --branch 8.0.4 https://github.com/juce-framework/JUCE.git ../JUCE
+
+      - name: Teste do núcleo
+        run: |
+          clang++ -std=c++17 -O2 -Wall -Wextra -o test_core tests/test_core.cpp
+          ./test_core
+
+      - name: Compilar (Universal)
+        run: |
+          cmake -B build-mac -DCMAKE_BUILD_TYPE=Release -DJUCE_DIR="$PWD/../JUCE"
+          cmake --build build-mac --config Release -j 3
+
+      - name: Assinar (ad-hoc), instalar e validar com auval
+        run: |
+          COMPONENT="$(find build-mac -name 'PFL Solo.component' -type d | head -1)"
+          echo "Componente: $COMPONENT"
+          codesign --force --deep -s - "$COMPONENT"
+          codesign --verify --deep --strict --verbose=2 "$COMPONENT"
+          lipo -info "$COMPONENT/Contents/MacOS/PFL Solo"
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "$COMPONENT" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          sleep 3
+          auval -a | grep -i Knth || true
+          auval -strict -v aufx Kpfl Knth | tee auval.log
+          grep -q "AU VALIDATION SUCCEEDED" auval.log
+          mkdir -p dist
+          ditto -c -k --keepParent "$COMPONENT" "dist/PFL-Solo-component.zip"
+          cp auval.log dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pfl-solo-mac
+          path: dist/

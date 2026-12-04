@@ -1,0 +1,431 @@
+// PFL Solo — núcleo compartilhado entre todas as instâncias do plugin.
+//
+// Todas as instâncias carregadas no mesmo processo (o Logic carrega AUs nativos
+// dentro do próprio processo) enxergam o mesmo Registry, porque é um static do
+// mesmo binário.
+//
+// O PFL é ligado e desligado pelo botão de liga/desliga do próprio insert:
+//  - Instância "Canal" LIGADA: o Logic a processa, ela copia o áudio do canal
+//    (pós-plugins, pré-fader) para o seu Slot. O Monitor vê o Slot sendo
+//    alimentado e toca esse canal.
+//  - Instância "Canal" DESLIGADA (bypass): o Logic para de processá-la, o Slot
+//    para de receber áudio e o Monitor tira o canal (com fade).
+//
+// Este arquivo não depende do JUCE, para poder ser testado isoladamente.
+
+#pragma once
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+
+namespace pfl
+{
+
+constexpr int kMaxSlots   = 128;
+constexpr int kRingFrames = 16384;              // ~340 ms a 48 kHz (potência de 2)
+constexpr int kRingMask   = kRingFrames - 1;
+constexpr int kMaxNameLen = 48;
+constexpr int kMaxChunk   = 4096;               // maior bloco processado de uma vez no Monitor
+
+//==============================================================================
+struct Slot
+{
+    std::atomic<int>      claimed     { 0 };    // 1 = ocupado por uma instância Canal
+    std::atomic<uint32_t> serial      { 0 };    // muda a cada nova ocupação
+    std::atomic<int64_t>  writePos    { 0 };    // total de frames já escritos
+    std::atomic<int64_t>  runStart    { 0 };    // onde começou o trecho contínuo atual
+    std::atomic<int>      lastBlock   { 128 };  // tamanho do último bloco escrito
+    std::atomic<int64_t>  lastWallNs  { 0 };    // relógio do sistema no último bloco (para a tela)
+    std::atomic<float>    level       { 0.0f }; // pico com decaimento (para o medidor)
+
+    // Carimbo do último bloco escrito, protegido por seqlock.
+    std::atomic<uint32_t> stampSeq    { 0 };
+    std::atomic<int64_t>  stampTimeNs { 0 };    // host time do ciclo (ou relógio do sistema)
+    std::atomic<bool>     stampIsHost { false };// true = stampTimeNs é o relógio do host
+    std::atomic<int64_t>  stampPos    { 0 };    // writePos no início desse bloco
+    std::atomic<double>   sampleRate  { 48000.0 };
+
+    // Nome mostrado no painel. Só é lido e escrito na thread de mensagens.
+    char name[kMaxNameLen] {};
+
+    // Áudio (L/R; canal mono é duplicado). Escrito só pelo dono do slot.
+    float ring[2][kRingFrames] {};
+};
+
+//==============================================================================
+struct Registry
+{
+    Slot slots[kMaxSlots];
+
+    std::atomic<uint32_t> nextSerial   { 1 };
+    std::atomic<int>      maxBlock     { 128 };
+    std::atomic<int>      monitorCount { 0 };
+
+    // Thread de mensagens.
+    int claim() noexcept
+    {
+        for (int i = 0; i < kMaxSlots; ++i)
+        {
+            int expected = 0;
+
+            if (slots[i].claimed.compare_exchange_strong (expected, 1))
+            {
+                // O novo dono ainda não começou a processar: dá para zerar tudo.
+                auto& s = slots[i];
+                s.writePos.store (0);
+                s.runStart.store (0);
+                s.level.store (0.0f);
+                s.lastWallNs.store (0);
+                s.stampTimeNs.store (0);
+                s.stampPos.store (0);
+                s.name[0] = 0;
+                s.serial.store (nextSerial.fetch_add (1));
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    void release (int i) noexcept
+    {
+        if (i < 0 || i >= kMaxSlots)
+            return;
+
+        slots[i].serial.store (0);
+        slots[i].claimed.store (0);
+    }
+
+    int numClaimed() const noexcept
+    {
+        int n = 0;
+        for (auto& s : slots)
+            n += s.claimed.load (std::memory_order_relaxed);
+        return n;
+    }
+
+    // Qualquer thread (inclusive a de áudio): só cresce.
+    void noteBlockSize (int n) noexcept
+    {
+        int cur = maxBlock.load (std::memory_order_relaxed);
+        while (n > cur && ! maxBlock.compare_exchange_weak (cur, n)) {}
+    }
+};
+
+inline Registry& registry() noexcept
+{
+    static Registry r;
+    return r;
+}
+
+// Para a tela: o canal está ligado (sendo processado) agora?
+inline bool isSlotLive (const Slot& s, int64_t nowWallNs) noexcept
+{
+    const int64_t last = s.lastWallNs.load (std::memory_order_relaxed);
+    return s.claimed.load (std::memory_order_relaxed) == 1 && last != 0 && nowWallNs - last < 80'000'000;
+}
+
+//==============================================================================
+// Thread de áudio da instância Canal. O áudio passa intacto; só é copiado.
+// newRun = o plugin acabou de ser ligado (ou é o primeiro bloco): o que estiver
+// antes no buffer é áudio velho e não pode ser tocado.
+inline void writeTapBlock (Slot& s, const float* const* ch, int numCh, int n,
+                           int64_t hostTimeNs, double sampleRate, bool newRun, int64_t wallNs) noexcept
+{
+    if (n <= 0 || numCh <= 0)
+        return;
+
+    const int64_t w = s.writePos.load (std::memory_order_relaxed);
+    float pk = 0.0f;
+
+    for (int i = 0; i < n; ++i)
+    {
+        const int   idx = (int) ((w + i) & kRingMask);
+        const float l   = ch[0][i];
+        const float r   = numCh > 1 ? ch[1][i] : l;
+        s.ring[0][idx] = l;
+        s.ring[1][idx] = r;
+        pk = std::max (pk, std::max (std::abs (l), std::abs (r)));
+    }
+
+    if (newRun)
+        s.runStart.store (w, std::memory_order_relaxed);
+
+    s.lastBlock.store (n, std::memory_order_relaxed);
+
+    // Carimbo (seqlock): ímpar enquanto escreve, par quando consistente.
+    const uint32_t seq = s.stampSeq.load (std::memory_order_relaxed);
+    s.stampSeq.store (seq + 1, std::memory_order_relaxed);
+    std::atomic_thread_fence (std::memory_order_release);
+    s.stampTimeNs.store (hostTimeNs != 0 ? hostTimeNs : wallNs, std::memory_order_relaxed);
+    s.stampIsHost.store (hostTimeNs != 0, std::memory_order_relaxed);
+    s.stampPos.store (w, std::memory_order_relaxed);
+    s.sampleRate.store (sampleRate, std::memory_order_relaxed);
+    s.stampSeq.store (seq + 2, std::memory_order_release);
+
+    s.writePos.store (w + n, std::memory_order_release);
+    s.lastWallNs.store (wallNs, std::memory_order_relaxed);
+
+    float lv = newRun ? 0.0f : s.level.load (std::memory_order_relaxed);
+    lv *= std::exp (-(float) n / (float) (sampleRate * 0.3));
+    s.level.store (std::max (lv, pk), std::memory_order_relaxed);
+}
+
+inline bool readStamp (const Slot& s, int64_t& timeNs, int64_t& pos, double& sr, bool& isHost) noexcept
+{
+    for (int attempt = 0; attempt < 8; ++attempt)
+    {
+        const uint32_t s1 = s.stampSeq.load (std::memory_order_acquire);
+        if (s1 & 1u)
+            continue;
+
+        timeNs = s.stampTimeNs.load (std::memory_order_relaxed);
+        pos    = s.stampPos.load (std::memory_order_relaxed);
+        sr     = s.sampleRate.load (std::memory_order_relaxed);
+        isHost = s.stampIsHost.load (std::memory_order_relaxed);
+        std::atomic_thread_fence (std::memory_order_acquire);
+
+        if (s.stampSeq.load (std::memory_order_relaxed) == s1)
+            return true;
+    }
+
+    return false;
+}
+
+//==============================================================================
+// Motor da instância Monitor. Uma por instância; só a thread de áudio mexe nele.
+class MonitorMixer
+{
+public:
+    void prepare (double sr) noexcept
+    {
+        sampleRate = sr > 0 ? sr : 48000.0;
+        for (auto& r : readers)
+            r = {};
+        programGain = 1.0f;
+    }
+
+    // io: 1 ou 2 canais, processados no lugar.
+    // hostTimeNs: relógio do host neste ciclo (0 = não informado).
+    // wallNs: relógio do sistema agora (usado só se o host não informar o dele).
+    // pflGain: volume do PFL (linear). programGainDuringPfl: quanto do programa
+    // (o que chega no aux) continua tocando enquanto há PFL ligado (0 = mudo).
+    void process (float* const* io, int numCh, int n, int64_t hostTimeNs, int64_t wallNs,
+                  float pflGain, float programGainDuringPfl) noexcept
+    {
+        int offset = 0;
+
+        while (offset < n)
+        {
+            const int chunk = std::min (kMaxChunk, n - offset);
+            float* ptrs[2] = { io[0] + offset, numCh > 1 ? io[1] + offset : nullptr };
+            const int64_t off = (int64_t) std::llround ((double) offset * 1.0e9 / sampleRate);
+            processChunk (ptrs, numCh, chunk, hostTimeNs != 0 ? hostTimeNs + off : 0,
+                          wallNs + off, pflGain, programGainDuringPfl);
+            offset += chunk;
+        }
+    }
+
+    // Atraso do PFL em relação ao canal, em frames (para mostrar na tela).
+    static int currentDelayFrames() noexcept
+    {
+        return delayFor (registry().maxBlock.load (std::memory_order_relaxed));
+    }
+
+    // Quantos canais estão tocando no Monitor agora (para a tela).
+    int numAudible() const noexcept { return audibleCount.load (std::memory_order_relaxed); }
+
+private:
+    struct Reader
+    {
+        uint32_t serial     = 0;
+        int64_t  readPos    = 0;
+        int64_t  lastWrite  = -1;
+        bool     synced     = false;
+        float    gain       = 0.0f;
+    };
+
+    static int delayFor (int maxBlock) noexcept
+    {
+        return std::clamp (2 * maxBlock, 256, kRingFrames / 4);
+    }
+
+    void processChunk (float* const* io, int numCh, int n, int64_t hostTimeNs, int64_t wallNs,
+                       float pflGain, float programGainDuringPfl) noexcept
+    {
+        auto& reg = registry();
+        const int    maxB      = std::max (reg.maxBlock.load (std::memory_order_relaxed), n);
+        const int    D         = delayFor (maxB);
+        const float  rampStep  = 1.0f / (float) (0.005 * sampleRate);   // 5 ms
+        const double nNs       = (double) n * 1.0e9 / sampleRate;
+
+        std::fill (accL, accL + n, 0.0f);
+        std::fill (accR, accR + n, 0.0f);
+        int audible = 0;
+
+        for (int i = 0; i < kMaxSlots; ++i)
+        {
+            auto& s  = reg.slots[i];
+            auto& st = readers[i];
+
+            if (s.claimed.load (std::memory_order_acquire) != 1)
+            {
+                st = {};
+                continue;
+            }
+
+            const uint32_t serial = s.serial.load (std::memory_order_acquire);
+            if (serial != st.serial)
+            {
+                st = {};
+                st.serial = serial;
+            }
+
+            const int64_t w = s.writePos.load (std::memory_order_acquire);
+            if (w == 0)
+                continue;   // nunca foi ligado
+
+            // 1) O canal está ligado (sendo processado pelo Logic)?
+            bool    live       = false;
+            bool    haveTarget = false;
+            bool    exact      = false;
+            int64_t target     = 0;
+            int64_t sTime = 0, sPos = 0;
+            double  sSr = sampleRate;
+            bool    sIsHost = false;
+
+            if (readStamp (s, sTime, sPos, sSr, sIsHost) && sTime != 0)
+            {
+                const int    tapBlock   = std::max (1, s.lastBlock.load (std::memory_order_relaxed));
+                const double tapBlockNs = (double) tapBlock * 1.0e9 / sSr;
+
+                if (hostTimeNs != 0 && sIsHost)
+                {
+                    // Relógio do host (o normal no Logic): exato.
+                    // Ligado: o canal processou este ciclo ou o anterior.
+                    const int64_t dt = hostTimeNs - sTime;
+                    live = dt > -100'000'000 && (double) dt <= tapBlockNs + 0.5 * nNs;
+
+                    // Posição-alvo: todos os canais ficam alinhados entre si, não
+                    // importa em que ordem o Logic processou cada um.
+                    target = sPos + (int64_t) std::llround ((double) dt * 1.0e-9 * sSr) - D;
+                    haveTarget = exact = true;
+                }
+                else if (! sIsHost && wallNs != 0)
+                {
+                    // Sem relógio do host: usa o relógio do sistema, arredondando
+                    // para blocos inteiros (o momento exato dentro do ciclo varia).
+                    const int64_t dt = wallNs - sTime;
+                    live = dt > -50'000'000 && (double) dt <= 2.5 * tapBlockNs + nNs + 2.0e6;
+                    target = sPos + (int64_t) std::llround ((double) dt / tapBlockNs) * tapBlock - D;
+                    haveTarget = true;
+                }
+            }
+
+            st.lastWrite = w;
+
+            if (! live && st.gain <= 0.0f)
+            {
+                st.synced = false;
+                continue;
+            }
+
+            // 2) Posição de leitura.
+            if (live && haveTarget)
+            {
+                if (! st.synced)
+                {
+                    st.readPos = target;
+                    st.synced  = true;
+                }
+                else
+                {
+                    // Corrige se saiu do alinhamento. Com o relógio do host, meio
+                    // bloco de tolerância; sem ele, só se escapar bastante.
+                    const int64_t tol = exact ? std::max (8, n / 2) : (int64_t) (1.5 * maxB);
+                    if (std::llabs (st.readPos - target) > tol)
+                        st.readPos = target;
+                }
+            }
+
+            // 3) Mistura, com fade. Desligando: fade rápido dentro do que ainda há no buffer.
+            const int64_t runStart = s.runStart.load (std::memory_order_relaxed);
+            const int64_t avail    = w - st.readPos;
+
+            if (st.readPos < 0 || avail < n || avail > kRingFrames - 2 * maxB)
+            {
+                if (! live) { st.gain = 0.0f; st.synced = false; }
+                st.readPos += n;
+                continue;
+            }
+
+            const float targetGain = live ? 1.0f : 0.0f;
+            const float step = live ? rampStep : std::max (rampStep, st.gain / (float) n);
+            float g = st.gain;
+
+            for (int k = 0; k < n; ++k)
+            {
+                const int64_t pos = st.readPos + k;
+                if (pos < runStart)
+                    continue;   // áudio de antes de o plugin ser ligado: não toca
+
+                if (g < targetGain)      g = std::min (targetGain, g + step);
+                else if (g > targetGain) g = std::max (targetGain, g - step);
+
+                const int idx = (int) (pos & kRingMask);
+                accL[k] += s.ring[0][idx] * g;
+                accR[k] += s.ring[1][idx] * g;
+            }
+
+            st.gain = g;
+            st.readPos += n;
+
+            if (live)
+                ++audible;
+            else if (g <= 0.0f)
+                st.synced = false;
+        }
+
+        audibleCount.store (audible, std::memory_order_relaxed);
+
+        const float progTarget = audible > 0 ? programGainDuringPfl : 1.0f;
+        const float progStep   = 1.0f / (float) (0.020 * sampleRate); // 20 ms
+        float pg = programGain;
+
+        if (numCh > 1)
+        {
+            for (int k = 0; k < n; ++k)
+            {
+                if (pg < progTarget)      pg = std::min (progTarget, pg + progStep);
+                else if (pg > progTarget) pg = std::max (progTarget, pg - progStep);
+
+                io[0][k] = io[0][k] * pg + accL[k] * pflGain;
+                io[1][k] = io[1][k] * pg + accR[k] * pflGain;
+            }
+        }
+        else
+        {
+            for (int k = 0; k < n; ++k)
+            {
+                if (pg < progTarget)      pg = std::min (progTarget, pg + progStep);
+                else if (pg > progTarget) pg = std::max (progTarget, pg - progStep);
+
+                io[0][k] = io[0][k] * pg + 0.5f * (accL[k] + accR[k]) * pflGain;
+            }
+        }
+
+        programGain = pg;
+    }
+
+    double sampleRate  = 48000.0;
+    float  programGain = 1.0f;
+    std::atomic<int> audibleCount { 0 };
+    Reader readers[kMaxSlots];
+    float  accL[kMaxChunk] {};
+    float  accR[kMaxChunk] {};
+};
+
+} // namespace pfl
